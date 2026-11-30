@@ -1,6 +1,5 @@
 import Foundation
 import NNC
-import os
 
 /// Times the work of one MOSS-Image transformer block (4 projections + attention)
 /// on the GPU via s4nnc, across engine settings, resolutions and sustained load.
@@ -16,7 +15,7 @@ enum Benchmark {
   static let blocks = 42
 
   static func run(log: @escaping (String) -> Void) {
-    log(deviceSummary())
+    log(DeviceInfo.summary())
     log("GPUs visible to NNC: \(DeviceKind.GPUs.count)")
     guard DeviceKind.GPUs.count > 0 else {
       log("No GPU device; stopping.")
@@ -62,7 +61,7 @@ enum Benchmark {
         if t1 - windowStart >= 10_000_000_000 {
           let mean = window.reduce(0, +) / Double(window.count)
           let elapsed = Int((t1 - start) / 1_000_000_000)
-          log("t=\(elapsed)s  \(fmt(mean)) ms/block  thermal: \(thermalState())")
+          log("t=\(elapsed)s  \(fmt(mean)) ms/block  thermal: \(DeviceInfo.thermalState())")
           window.removeAll()
           windowStart = t1
         }
@@ -70,7 +69,7 @@ enum Benchmark {
       }
     }
     log("")
-    log("Available memory after run: \(mb(os_proc_available_memory())) MB")
+    log("Available memory after run: \(DeviceInfo.availableMemoryMB()) MB")
     log("Done.")
   }
 
@@ -158,31 +157,4 @@ enum Benchmark {
   }
 
   static func fmt(_ ms: Double) -> String { String(format: "%.1f", ms) }
-
-  private static func mb(_ bytes: Int) -> Int { bytes / 1_048_576 }
-
-  private static func thermalState() -> String {
-    switch ProcessInfo.processInfo.thermalState {
-    case .nominal: return "nominal"
-    case .fair: return "fair"
-    case .serious: return "serious"
-    case .critical: return "critical"
-    @unknown default: return "unknown"
-    }
-  }
-
-  private static func deviceSummary() -> String {
-    var info = utsname()
-    uname(&info)
-    let machine = withUnsafeBytes(of: &info.machine) { raw in
-      String(decoding: raw.prefix(while: { $0 != 0 }), as: UTF8.self)
-    }
-    let process = ProcessInfo.processInfo
-    return """
-      Device: \(machine), iOS \(process.operatingSystemVersionString)
-      Physical memory: \(mb(Int(process.physicalMemory))) MB, \
-      available to app: \(mb(os_proc_available_memory())) MB
-      Thermal: \(thermalState()), low power: \(process.isLowPowerModeEnabled)
-      """
-  }
 }
