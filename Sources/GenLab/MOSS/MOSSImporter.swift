@@ -179,8 +179,19 @@ final class MOSSImporter {
               layer = current
               layerStart = Date()
             }
+            // Time every large tensor outside the blocks and in the first block, so a
+            // slow conversion shows progress instead of looking stuck.
+            let parameters = (try? source.entry(binding.source).count) ?? 0
+            let detailed = parameters >= 1_000_000 && layer <= 0
+            let tensorStart = Date()
+            if detailed {
+              log("  \(binding.source) (\(parameters / 1_000_000)M) …")
+            }
             try autoreleasepool {
               try write(binding, store: store)
+            }
+            if detailed {
+              log("  … \(String(format: "%.1f", Date().timeIntervalSince(tensorStart))) s")
             }
           }
           logLayer(layer, since: layerStart)
@@ -212,9 +223,11 @@ final class MOSSImporter {
 
   private func logLayer(_ layer: Int, since start: Date) {
     guard layer >= 0 else { return }
+    let seconds = Date().timeIntervalSince(start)
+    let remaining = Double(MOSSConfig.layers - layer - 1) * seconds
     log(
       "layer \(layer + 1)/\(MOSSConfig.layers) "
-        + String(format: "%.1f s", Date().timeIntervalSince(start))
+        + String(format: "%.1f s, ~%.0f min left", seconds, remaining / 60)
         + ", footprint \(DeviceInfo.footprintMB()) MB, available \(DeviceInfo.availableMemoryMB()) MB")
   }
 
