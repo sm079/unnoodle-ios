@@ -40,6 +40,7 @@ enum QuantBenchmark {
 
     let graph = DynamicGraph()
     graph.withNoGrad {
+      log("step: generating test activations and weights")
       var xCPU = Tensor<Float16>(.CPU, .NC(tokens, inFeatures))
       var w = Tensor<Float16>(.CPU, .NC(outFeatures, inFeatures))
       var rng = SystemRandomNumberGenerator()
@@ -55,6 +56,10 @@ enum QuantBenchmark {
         }
       }
       let x = graph.variable(xCPU.toGPU(0))
+      // Stored tensors keep the device they were written from, so write from the
+      // GPU to read them back there still quantized (Tensor.toGPU would decode).
+      let wGPUSource = w.toGPU(0)
+      log("step: inputs on GPU, available \(DeviceInfo.availableMemoryMB()) MB")
 
       log("")
       log("== FFN up+gate \(tokens)x\(inFeatures) -> \(outFeatures)")
@@ -63,11 +68,13 @@ enum QuantBenchmark {
       var fp16ms = 0.0
       for variant in variants {
         let key = "w-\(variant.name)"
+        log("step: [\(variant.name)] write")
         let t0 = DispatchTime.now().uptimeNanoseconds
         graph.openStore(storePath) { store in
-          store.write(key, tensor: w, codec: variant.codec)
+          store.write(key, tensor: wGPUSource, codec: variant.codec)
         }
         let t1 = DispatchTime.now().uptimeNanoseconds
+        log("step: [\(variant.name)] read")
         var weight: AnyTensor? = nil
         graph.openStore(storePath) { store in
           weight = store.read(key, kind: .GPU(0), codec: variant.codec.union(.jit))
@@ -77,12 +84,18 @@ enum QuantBenchmark {
           continue
         }
         let bytes = Int(Double(outFeatures * inFeatures) * variant.bits / 8)
+        log("step: [\(variant.name)] read ok, kind \(weight.kind), run")
+        guard weight.kind == .GPU(0) else {
+          log("\(pad(variant.name)) weights came back on \(weight.kind), skipping")
+          continue
+        }
         let wGPU = graph.variable(Tensor<Float16>(weight))
         let run = {
           Functional.matmul(left: x, right: wGPU, rightTranspose: (0, 1), flags: variant.flags)
         }
         let out = run()
         let outCPU = out.toCPU().rawValue
+        log("step: [\(variant.name)] first call ok, timing")
         let ms = time(iterations: 5, run)
         let error: String
         if let reference {
