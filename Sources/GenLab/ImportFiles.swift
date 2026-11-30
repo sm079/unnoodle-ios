@@ -82,7 +82,7 @@ enum ImportFiles {
         log("This checkpoint has separate q/k/v projections; only fused qkv is supported so far.")
         return
       }
-      let format = MOSSWeightFormat.q6kH256
+      let format = MOSSWeightFormat.q8p
       UserDefaults.standard.set(format.rawValue, forKey: "mossFormat")
       log("MOSS-Image transformer; converting to \(format.rawValue)")
       try MOSSImporter(source: file, format: format, log: log).run()

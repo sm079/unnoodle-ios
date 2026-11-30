@@ -4,14 +4,6 @@ import NNC
 /// MOSS-Image transformer (5B DiT) for s4nnc, written from OpenMOSS's reference
 /// pipeline_moss_image.py.
 ///
-/// The network is split into three graphs so weights can be streamed one block
-/// at a time within the phone's memory budget:
-///   - `MOSSPre`: time embedding, shared modulation, video/text embedders and the
-///     two text refinement blocks; outputs the joint sequence [image; text].
-///   - `MOSSBlock`: one transformer block; compiled once and reloaded with each
-///     layer's weights.
-///   - `MOSSHead`: final norm, head modulation and projection to latents.
-///
 /// Rotary embeddings use interleaved pairs (2p, 2p+1) so `cmul` can apply them;
 /// the reference pairs channel p with p+64 inside each head, so q/k projection
 /// rows and q/k norm weights are permuted at import (see `MOSSLayout`).
@@ -132,27 +124,37 @@ private func attend(
     .reshaped([length, w])
 }
 
-/// Embedders, modulation and text refinement.
+/// The whole MOSS-Image transformer as one graph, the way Draw Things runs it:
+/// weights stay in an external data file and s4nnc streams each one in when it
+/// is used (`.externalOnDemand`), so the model never has to fit in memory at once.
+///
 /// Inputs: latents [pixels, 128], context [text, 4096], text rotary [1, text, 1, 128],
-/// time sinusoid [1, 256].
-/// Outputs: joint sequence [pixels + text, 3072], block modulation [1, 6·3072],
-/// head modulation [1, 2·3072] (shift then scale).
-func MOSSPre(pixels: Int, textLength: Int) -> (Model, [MOSSBinding]) {
+/// joint rotary [1, pixels + text, 1, 128], time sinusoid [1, 256].
+/// Output: velocity [pixels, 128]; with `layers` < 42 and `hiddenOutput`, the joint
+/// hidden state after that many blocks instead (for checking against the reference).
+func MOSSDiT(
+  pixels: Int, textLength: Int, layers: Int = MOSSConfig.layers, hiddenOutput: Bool = false
+) -> (Model, [MOSSBinding]) {
   let b = MOSSBindings()
   let w = MOSSConfig.width
+  let length = pixels + textLength
   let latents = Input()
   let context = Input()
   let textRotary = Input()
+  let rotary = Input()
   let time = Input()
 
+  // Time embedding and the modulation shared by all blocks.
   let timeHidden = b.dense(w, "time_embedding.0", bias: true, name: "time_0")(time)
   let timeVector = b.dense(w, "time_embedding.2", bias: true, name: "time_2")(
     Swish()(timeHidden.to(.Float32)).to(.Float16))
-  let blockModulation = b.dense(
+  let modulation = b.dense(
     6 * w, "shared_block_modulation", bias: true, name: "block_modulation")(timeVector)
-  let headModulation = b.dense(
-    2 * w, "video_head_modulation", bias: true, name: "head_modulation")(timeVector)
+  func mod(_ index: Int) -> Model.IO {
+    modulation.reshaped([1, w], offset: [0, index * w], strides: [6 * w, 1])
+  }
 
+  // Embedders and the two text refinement blocks.
   let video = b.dense(w, "video_embedder", bias: true, name: "video_embedder")(latents)
   var text = b.dense(w, "text_embedder.proj", bias: true, name: "text_proj")(context)
   for index in 0..<2 {
@@ -172,68 +174,53 @@ func MOSSPre(pixels: Int, textLength: Int) -> (Model, [MOSSBinding]) {
     let gate = b.dense(MOSSConfig.ffn, p + ".ffn_gate", bias: true, name: "text_ffn_gate")(y)
     text = text + b.dense(w, p + ".ffn_down", bias: true, name: "text_ffn_down")(situ(hidden, gate))
   }
-  let joint = Functional.concat(axis: 0, video, text)
-  let model = Model(
-    [latents, context, textRotary, time], [joint, blockModulation, headModulation])
-  return (model, b.all)
-}
 
-/// One transformer block. Inputs: x [length, 3072], rotary [1, length, 1, 128],
-/// block modulation [1, 6·3072]. Output: x after the block.
-func MOSSBlock(length: Int) -> (Model, [MOSSBinding]) {
-  let b = MOSSBindings()
-  let w = MOSSConfig.width
-  let x = Input()
-  let rotary = Input()
-  let modulation = Input()
-  func mod(_ index: Int) -> Model.IO {
-    modulation.reshaped([1, w], offset: [0, index * w], strides: [6 * w, 1])
+  // Transformer blocks over the joint [image; text] sequence.
+  // Source order of the modulation: attention shift, scale, gate; FFN shift, scale, gate.
+  let attentionScale = (1 + mod(1).to(.Float32)).to(.Float16)
+  let ffnScale = (1 + mod(4).to(.Float32)).to(.Float16)
+  var x = Functional.concat(axis: 0, video, text)
+  for layer in 0..<layers {
+    let p = "layers.\(layer)"
+    let h =
+      b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1") .* attentionScale
+      + mod(0)
+    let qkv = b.dense(
+      3 * w, p + ".proj.qkv", bias: false, name: "qkv",
+      transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)], quantize: true)(h)
+    let attended = attend(
+      qkv: qkv, length: length, rotary: rotary, bindings: b, prefix: p, name: "x")
+    x = x + b.dense(w, p + ".proj.o", bias: false, name: "out", quantize: true)(attended) .* mod(2)
+    let f =
+      b.norm(x, p + ".norm2", channels: w, perHead: false, name: "norm2") .* ffnScale + mod(3)
+    let upGate = b.dense(
+      2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", bias: false, name: "ffn_up_gate",
+      quantize: true)(f)
+    let ffn = MOSSConfig.ffn
+    let hidden = columns(upGate, rows: length, total: 2 * ffn, start: 0, count: ffn)
+    let gate = columns(upGate, rows: length, total: 2 * ffn, start: ffn, count: ffn)
+    x =
+      x
+      + b.dense(w, p + ".proj.ffn_down", bias: false, name: "ffn_down", quantize: true)(
+        situ(hidden, gate)) .* mod(5)
   }
-  // Source order: attention shift, scale, gate; FFN shift, scale, gate.
-  let p = "layers"  // per-layer prefix is applied by the importer
-  let h =
-    b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1")
-    .* (1 + mod(1).to(.Float32)).to(.Float16) + mod(0)
-  let qkv = b.dense(
-    3 * w, p + ".proj.qkv", bias: false, name: "qkv",
-    transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)], quantize: true)(h)
-  let attended = attend(
-    qkv: qkv, length: length, rotary: rotary, bindings: b, prefix: p, name: "x")
-  var out =
-    x + b.dense(w, p + ".proj.o", bias: false, name: "out", quantize: true)(attended) .* mod(2)
-  let f =
-    b.norm(out, p + ".norm2", channels: w, perHead: false, name: "norm2")
-    .* (1 + mod(4).to(.Float32)).to(.Float16) + mod(3)
-  let upGate = b.dense(
-    2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", bias: false, name: "ffn_up_gate",
-    quantize: true)(f)
-  let hidden = columns(upGate, rows: length, total: 2 * MOSSConfig.ffn, start: 0, count: MOSSConfig.ffn)
-  let gate = columns(
-    upGate, rows: length, total: 2 * MOSSConfig.ffn, start: MOSSConfig.ffn,
-    count: MOSSConfig.ffn)
-  out =
-    out
-    + b.dense(w, p + ".proj.ffn_down", bias: false, name: "ffn_down", quantize: true)(
-      situ(hidden, gate)) .* mod(5)
-  return (Model([x, rotary, modulation], [out]), b.all)
-}
+  let inputs = [latents, context, textRotary, rotary, time]
+  if hiddenOutput {
+    return (Model(inputs, [x]), b.all)
+  }
 
-/// Final norm, head modulation and projection. Inputs: x [length, 3072],
-/// head modulation [1, 2·3072]. Output: velocity [pixels, 128].
-func MOSSHead(pixels: Int, length: Int) -> (Model, [MOSSBinding]) {
-  let b = MOSSBindings()
-  let w = MOSSConfig.width
-  let x = Input()
-  let headModulation = Input()
+  // Head: final norm, head modulation (shift, scale) and projection to latents.
+  let headModulation = b.dense(
+    2 * w, "video_head_modulation", bias: true, name: "head_modulation")(timeVector)
   let shift = headModulation.reshaped([1, w], offset: [0, 0], strides: [2 * w, 1])
   let scale = headModulation.reshaped([1, w], offset: [0, w], strides: [2 * w, 1])
-  let video = x.reshaped([pixels, w], offset: [0, 0], strides: [w, 1]).contiguous()
+  let videoOut = x.reshaped([pixels, w], offset: [0, 0], strides: [w, 1]).contiguous()
   let normed =
-    b.norm(video, "final_norm_video", channels: w, perHead: false, name: "final_norm")
+    b.norm(videoOut, "final_norm_video", channels: w, perHead: false, name: "final_norm")
     .* (1 + scale.to(.Float32)).to(.Float16) + shift
   let output = b.dense(
     MOSSConfig.latentChannels, "final_linear_video", bias: false, name: "final_linear")(normed)
-  return (Model([x, headModulation], [output]), b.all)
+  return (Model(inputs, [output]), b.all)
 }
 
 /// Rotary table [1, length, 1, 128] with interleaved (cos, sin) pairs, image tokens

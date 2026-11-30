@@ -25,7 +25,11 @@ enum ModelFiles {
     let host = data.deletingLastPathComponent()
     return host.lastPathComponent == "Documents" ? host : nil
   }
-  static var mossStore: URL { directory.appendingPathComponent("moss-image.sqlite3") }
+  static var mossStore: URL { directory.appendingPathComponent("moss_image_sft_q8p.ckpt") }
+  /// Large weights live next to the store in `<store>-tensordata` and are streamed on demand.
+  static func externalData(for store: URL) -> URL {
+    URL(fileURLWithPath: store.path + "-tensordata")
+  }
   static var mossReference: URL {
     directory.appendingPathComponent("moss-check-reference.safetensors")
   }
@@ -66,17 +70,12 @@ enum ModelFiles {
   }
 }
 
-/// Storage format for the large block projections.
+/// Storage format for 2-D weights. q8p (8-bit palettized, 256 centroids per 16,384
+/// weights, decoded to fp16 for the matmul) is Draw Things' default for MOSS-Image.
 enum MOSSWeightFormat: String {
-  case q6kH256 = "q6k+h256"
-  case int8 = "int8"
+  case q8p = "q8p"
 
-  var codec: DynamicGraph.Store.Codec {
-    switch self {
-    case .q6kH256: return .i8x([.q6k, .hadamard256])
-    case .int8: return .i8x
-    }
-  }
+  var codec: DynamicGraph.Store.Codec { .q8p }
 }
 
 /// Permutations and conversions between the reference checkpoint layout and ours.
@@ -153,76 +152,70 @@ final class MOSSImporter {
     self.log = log
   }
 
-  /// Layers additionally stored in fp16, for the exact port check.
-  static let fp16CheckLayers = 2
-
   func run() throws {
     try FileManager.default.createDirectory(
       at: ModelFiles.directory, withIntermediateDirectories: true)
+    // The earlier Q6_K per-layer store is replaced by this format; free its space.
+    try? FileManager.default.removeItem(at: ModelFiles.directory.appendingPathComponent("moss-image.sqlite3"))
     let partial = ModelFiles.mossStore.appendingPathExtension("partial")
+    let partialData = ModelFiles.externalData(for: partial)
     try? FileManager.default.removeItem(at: partial)
+    try? FileManager.default.removeItem(at: partialData)
     let start = Date()
 
-    try graph.withNoGrad {
-      let (pre, preBindings) = MOSSPre(pixels: 1, textLength: 1)
-      let (block, blockBindings) = MOSSBlock(length: 2)
-      let (head, headBindings) = MOSSHead(pixels: 1, length: 2)
-      compile(pre, [.WC(1, 128), .WC(1, 4096), .NHWC(1, 1, 1, 128), .WC(1, 256)])
-      compile(block, [.WC(2, 3072), .NHWC(1, 2, 1, 128), .WC(1, 6 * 3072)])
-      compile(head, [.WC(2, 3072), .WC(1, 2 * 3072)])
-      log("graphs compiled; writing \(partial.lastPathComponent)")
-
-      var failure: Error?
-      graph.openStore(partial.path) { store in
+    var failure: Error?
+    graph.withNoGrad {
+      let (dit, bindings) = MOSSDiT(pixels: 1, textLength: 1)
+      compile(
+        dit, [.WC(1, 128), .WC(1, 4096), .NHWC(1, 1, 1, 128), .NHWC(1, 2, 1, 128), .WC(1, 256)])
+      log("graph compiled (\(bindings.count) tensors), footprint \(DeviceInfo.footprintMB()) MB")
+      graph.openStore(partial.path, externalStore: partialData.path) { store in
         do {
-          for binding in preBindings {
+          var layerStart = Date()
+          var layer = -1
+          for binding in bindings {
+            if let current = Self.layerIndex(binding.source), current != layer {
+              if layer >= 0 { logLayer(layer, since: layerStart) }
+              layer = current
+              layerStart = Date()
+            }
             try autoreleasepool {
-              try write(binding, source: binding.source, key: "pre", store: store, quantize: false)
+              try write(binding, store: store)
             }
           }
-          for binding in headBindings {
-            try autoreleasepool {
-              try write(binding, source: binding.source, key: "head", store: store, quantize: false)
-            }
-          }
-          log("pre + head written")
-          for layer in 0..<MOSSConfig.layers {
-            let t0 = Date()
-            for binding in blockBindings {
-              let name = binding.source.replacingOccurrences(
-                of: "layers.", with: "layers.\(layer).")
-              // File reads and conversions hand back autoreleased buffers; without a
-              // pool per tensor they pile up for the whole import and iOS kills the app.
-              try autoreleasepool {
-                try write(
-                  binding, source: name, key: "layer.\(layer)", store: store,
-                  quantize: binding.quantize)
-                if layer < Self.fp16CheckLayers {
-                  try write(
-                    binding, source: name, key: "fp16layer.\(layer)", store: store,
-                    quantize: false)
-                }
-              }
-            }
-            log(
-              "layer \(layer + 1)/\(MOSSConfig.layers) "
-                + String(format: "%.1f s", Date().timeIntervalSince(t0))
-                + ", footprint \(DeviceInfo.footprintMB()) MB, available \(DeviceInfo.availableMemoryMB()) MB")
-          }
+          logLayer(layer, since: layerStart)
         } catch {
           failure = error
         }
       }
-      if let failure { throw failure }
     }
-    try? FileManager.default.removeItem(at: ModelFiles.mossStore)
-    try FileManager.default.moveItem(at: partial, to: ModelFiles.mossStore)
-    let size =
-      (try? FileManager.default.attributesOfItem(atPath: ModelFiles.mossStore.path)[.size]
-        as? Int) ?? 0
+    if let failure { throw failure }
+    for (from, to) in [
+      (partial, ModelFiles.mossStore),
+      (partialData, ModelFiles.externalData(for: ModelFiles.mossStore)),
+    ] {
+      try? FileManager.default.removeItem(at: to)
+      try FileManager.default.moveItem(at: from, to: to)
+    }
+    let size = [ModelFiles.mossStore, ModelFiles.externalData(for: ModelFiles.mossStore)].reduce(0) {
+      $0 + ((try? FileManager.default.attributesOfItem(atPath: $1.path)[.size] as? Int) ?? 0)
+    }
     log(
       "import done in \(Int(Date().timeIntervalSince(start))) s, "
         + "\(size / 1_048_576) MB, format \(format.rawValue)")
+  }
+
+  private static func layerIndex(_ source: String) -> Int? {
+    guard source.hasPrefix("layers.") else { return nil }
+    return Int(source.dropFirst(7).prefix { $0.isNumber })
+  }
+
+  private func logLayer(_ layer: Int, since start: Date) {
+    guard layer >= 0 else { return }
+    log(
+      "layer \(layer + 1)/\(MOSSConfig.layers) "
+        + String(format: "%.1f s", Date().timeIntervalSince(start))
+        + ", footprint \(DeviceInfo.footprintMB()) MB, available \(DeviceInfo.availableMemoryMB()) MB")
   }
 
   private func compile(_ model: Model, _ shapes: [TensorShapeFormat]) {
@@ -234,33 +227,35 @@ final class MOSSImporter {
     model.compile(inputs: inputs)
   }
 
-  /// Converts one source tensor and writes it under `__<key>__[<parameter id>]`.
-  private func write(
-    _ binding: MOSSBinding, source name: String, key: String, store: DynamicGraph.Store,
-    quantize: Bool
-  ) throws {
+  /// Converts one source tensor and writes it under `__dit__[<parameter id>]`:
+  /// 2-D weights as q8p in the external data file, everything else as fp16.
+  private func write(_ binding: MOSSBinding, store: DynamicGraph.Store) throws {
+    let name = binding.source
     let entry = try source.entry(name)
     let rows = entry.shape.first ?? 1
     let columns = entry.shape.count > 1 ? entry.shape[1...].reduce(1, *) : 1
     let weightName = name.hasSuffix(".weight") ? String(name.dropLast(7)) : nil
     let quant = weightName.flatMap { source.string($0 + ".comfy_quant") }
-    let tensor: DynamicGraph.Tensor<Float16>
+    let tensor: Tensor<Float16>
     if let quant, entry.dtype == "I8" {
-      tensor = try int8Weight(name: name, base: weightName!, config: quant, rows: rows,
-        columns: columns, transforms: binding.transforms)
+      tensor = try int8Weight(
+        name: name, base: weightName!, config: quant, rows: rows, columns: columns,
+        transforms: binding.transforms
+      ).rawValue.toCPU()
     } else {
       var values = try source.floats(name)
       MOSSLayout.apply(binding.transforms, to: &values, columns: columns)
-      let shape = parameterShape(binding, rows: rows, columns: columns)
-      var cpu = Tensor<Float16>(.CPU, shape)
+      var cpu = Tensor<Float16>(.CPU, parameterShape(binding, rows: rows, columns: columns))
       cpu.withUnsafeMutableBytes { raw in
         let p = raw.bindMemory(to: Float16.self)
         for i in 0..<values.count { p[i] = Float16(values[i]) }
       }
-      tensor = graph.variable(cpu.toGPU(0))
+      tensor = cpu
     }
-    let id = "__\(key)__[\(binding.parameterName)]"
-    try store.write(id, tensor: tensor.rawValue, strict: true, codec: quantize ? format.codec : [])
+    let isMatrix = binding.slot == .weight && entry.shape.count == 2
+    try store.write(
+      "__dit__[\(binding.parameterName)]", tensor: tensor, strict: true,
+      codec: isMatrix ? format.codec.union(.externalData) : [])
   }
 
   private func parameterShape(_ binding: MOSSBinding, rows: Int, columns: Int)
