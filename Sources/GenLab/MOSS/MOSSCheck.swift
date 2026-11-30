@@ -152,33 +152,68 @@ enum MOSSCheck {
           log(compare("output", output, reference, label: "output \(format.rawValue)"))
 
           // Teacher-forced: each quantized block gets the reference input for that
-          // block, so its error is its own, not inherited from earlier blocks.
-          var own = [Double](repeating: .nan, count: MOSSConfig.layers)
+          // block, so its error is its own, not inherited from earlier blocks. Repeated
+          // under different engine settings to find unstable matmul paths.
           let pixels = grid * grid
+          var inputsByLayer: [DynamicGraph.Tensor<Float16>] = []
           for layer in 0..<MOSSConfig.layers {
-            try autoreleasepool {
-              let input: [Float] =
-                layer == 0
-                ? try reference.floats("video_embedding") + reference.floats("text_embedding")
-                : try reference.floats("hidden_layer_\(layer - 1)")
-              var cpu = Tensor<Float16>(.CPU, .WC(pixels + textLength, 3072))
-              cpu.withUnsafeMutableBytes { raw in
-                let p = raw.bindMemory(to: Float16.self)
-                for i in 0..<input.count { p[i] = Float16(input[i]) }
-              }
-              let x = graph.variable(cpu.toGPU(0))
-              let y = try runner.runBlocks(
-                x, rotary: inputs.rotary, modulation: modulation, layers: 1,
-                key: { _ in "layer.\(layer)" }, codec: format.codec)
-              own[layer] = relativeError(try reference.floats("hidden_layer_\(layer)"), y)
+            let input: [Float] =
+              layer == 0
+              ? try reference.floats("video_embedding") + reference.floats("text_embedding")
+              : try reference.floats("hidden_layer_\(layer - 1)")
+            var cpu = Tensor<Float16>(.CPU, .WC(pixels + textLength, 3072))
+            cpu.withUnsafeMutableBytes { raw in
+              let p = raw.bindMemory(to: Float16.self)
+              for i in 0..<input.count { p[i] = Float16(input[i]) }
             }
+            inputsByLayer.append(graph.variable(cpu.toGPU(0)))
+          }
+          let defaultFlags = DynamicGraph.flags
+          let noANE: DynamicGraph.EnableBits = [
+            .disableMFAAppleNeuralEngine, .disableMFAAppleNeuralEngineAndGpu,
+          ]
+          let configurations: [(String, DynamicGraph.EnableBits)] = [
+            ("default, run 1", []),
+            ("default, run 2", []),
+            ("no Neural Engine", noANE),
+            ("no Neural Engine, run 2", noANE),
+            ("no neural accel", noANE.union(.disableMFANeuralAccelerators)),
+          ]
+          var ownByConfig: [[Double]] = []
+          for (_, extra) in configurations {
+            DynamicGraph.flags = defaultFlags.union(extra)
+            var own = [Double](repeating: .nan, count: MOSSConfig.layers)
+            for layer in 0..<MOSSConfig.layers {
+              try autoreleasepool {
+                let y = try runner.runBlocks(
+                  inputsByLayer[layer], rotary: inputs.rotary, modulation: modulation, layers: 1,
+                  key: { _ in "layer.\(layer)" }, codec: format.codec)
+                own[layer] = relativeError(try reference.floats("hidden_layer_\(layer)"), y)
+              }
+            }
+            ownByConfig.append(own)
+          }
+          DynamicGraph.flags = defaultFlags
+          log("")
+          log("per-block own error (teacher-forced), \(format.rawValue)")
+          for (index, (name, _)) in configurations.enumerated() {
+            let own = ownByConfig[index]
+            let sorted = own.sorted()
+            let bad = own.indices.filter { own[$0] > 0.05 }
+            log(
+              "\(name.padding(toLength: 24, withPad: " ", startingAt: 0)) "
+                + "median \(String(format: "%.4f", sorted[sorted.count / 2])), "
+                + "max \(String(format: "%.4f", sorted.last ?? .nan)), >5%: "
+                + (bad.isEmpty
+                  ? "none"
+                  : bad.map { String(format: "L%02d %.3f", $0, own[$0]) }.joined(separator: " ")))
           }
           log("")
-          log("per-block rel.err, \(format.rawValue): cumulative / own (teacher-forced)")
-          for row in stride(from: 0, to: MOSSConfig.layers, by: 3) {
+          log("cumulative error after each block (default):")
+          for row in stride(from: 0, to: MOSSConfig.layers, by: 6) {
             log(
-              (row..<min(row + 3, MOSSConfig.layers)).map {
-                String(format: "L%02d %.4f/%.4f", $0, cumulative[$0], own[$0])
+              (row..<min(row + 6, MOSSConfig.layers)).map {
+                String(format: "L%02d %.3f", $0, cumulative[$0])
               }.joined(separator: "  "))
           }
         } catch {
@@ -209,7 +244,13 @@ enum MOSSCheck {
           log("pre: \(ms(t1 - t0)) ms, footprint \(DeviceInfo.footprintMB()) MB")
           var x = joint
           // Pass 1 includes compiling shaders for these shapes; pass 2 is a steady step.
-          for pass in 1...2 {
+          let defaultFlags = DynamicGraph.flags
+          for pass in 1...3 {
+            // Pass 3 repeats the steady step with the Neural Engine hybrid off.
+            DynamicGraph.flags =
+              pass == 3
+              ? defaultFlags.union([.disableMFAAppleNeuralEngine, .disableMFAAppleNeuralEngineAndGpu])
+              : defaultFlags
             runner.loadSeconds = 0
             runner.computeSeconds = 0
             var first = 0.0
@@ -220,11 +261,12 @@ enum MOSSCheck {
               if layer == 0 { first = runner.loadSeconds + runner.computeSeconds }
             }
             log(
-              "pass \(pass), 42 blocks: load \(String(format: "%.2f", runner.loadSeconds)) s, "
+              "pass \(pass)\(pass == 3 ? " (no Neural Engine)" : ""), 42 blocks: load \(String(format: "%.2f", runner.loadSeconds)) s, "
                 + "compute \(String(format: "%.2f", runner.computeSeconds)) s "
                 + "(block 1: \(String(format: "%.2f", first)) s), "
                 + "footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())")
           }
+          DynamicGraph.flags = defaultFlags
           let t2 = DispatchTime.now().uptimeNanoseconds
           let out = try runner.runHead(x, headModulation: headModulation)
           out.joined()
