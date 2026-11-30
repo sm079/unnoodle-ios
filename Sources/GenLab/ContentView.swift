@@ -51,7 +51,11 @@ struct ContentView: View {
           .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
           .padding(.horizontal)
         }
-        Text(report.isEmpty ? "Copy model files into On My iPhone › GenLab (Files app), then Import › From GenLab folder. Or pick a suite from Run." : report)
+        Text(
+          report.isEmpty
+            ? "App folder:\n\(ImportFiles.displayPath(ImportFiles.appFolder))\n\n"
+              + "Copy model files there with the Files app, then Import › From app folder."
+            : report)
           .font(.system(.footnote, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding()
@@ -70,7 +74,7 @@ struct ContentView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           Menu("Import") {
-            Button("From GenLab folder") {
+            Button("From app folder") {
               start(title: "Importing", kind: "import") { ImportFiles.runFromAppFolder(log: $0) }
             }
             Button("Pick a file…") { importing = true }

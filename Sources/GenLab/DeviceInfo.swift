@@ -16,6 +16,7 @@ enum DeviceInfo {
       Physical memory: \(mb(Int(process.physicalMemory))) MB, \
       available to app: \(mb(os_proc_available_memory())) MB
       Thermal: \(thermalState()), low power: \(process.isLowPowerModeEnabled)
+      App folder: \(ImportFiles.displayPath(ImportFiles.appFolder))
       """
   }
 

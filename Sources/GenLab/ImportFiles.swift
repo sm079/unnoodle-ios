@@ -18,14 +18,27 @@ enum ImportFiles {
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
   }
 
+  /// The app folder as the Files app shows it. Inside LiveContainer, Documents is
+  /// LiveContainer/Data/Application/<id>/Documents rather than a GenLab folder.
+  static func displayPath(_ url: URL) -> String {
+    let parts = url.path.split(separator: "/").map(String.init)
+    // A host app's Documents appears in Files as On My iPhone › <host>. When the app
+    // runs inside LiveContainer, its own Documents is nested inside the host's.
+    guard let first = parts.firstIndex(of: "Documents") else { return url.path }
+    let inside = parts[(first + 1)...]
+    if inside.isEmpty { return "On My iPhone › GenLab" }
+    return "On My iPhone › LiveContainer › " + inside.joined(separator: " › ")
+  }
+
   /// Imports every .safetensors file in the app folder, reference first.
   static func runFromAppFolder(log: @escaping (String) -> Void) {
     let files = filesInAppFolder()
     guard !files.isEmpty else {
       log(DeviceInfo.summary())
       log("")
-      log("No .safetensors files in On My iPhone › GenLab.")
-      log("In the Files app, copy the model and reference files into that folder, then Import again.")
+      log("No .safetensors files in the app folder.")
+      log("App folder: \(displayPath(appFolder))")
+      log("Copy the model and reference files there with the Files app, then Import again.")
       return
     }
     run(urls: files.sorted { a, _ in a.lastPathComponent.contains("reference") }, log: log)
