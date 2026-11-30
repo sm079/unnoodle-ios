@@ -32,6 +32,7 @@ struct ContentView: View {
   @State private var savedReport: URL?
   @State private var crashedReport: URL?
   @State private var importing = false
+  @State private var choosingFolder = false
 
   var body: some View {
     NavigationStack {
@@ -53,8 +54,10 @@ struct ContentView: View {
         }
         Text(
           report.isEmpty
-            ? "App folder:\n\(ImportFiles.displayPath(ImportFiles.appFolder))\n\n"
-              + "Copy model files there with the Files app, then Import › From app folder."
+            ? (ModelSync.hasFolder
+              ? "Share folder linked; model files are picked up automatically when the app opens."
+              : "Import › Choose share folder… once: model files placed there are then copied in "
+                + "automatically whenever the app opens.")
             : report)
           .font(.system(.footnote, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
@@ -74,6 +77,11 @@ struct ContentView: View {
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
           Menu("Import") {
+            Button("Choose share folder…") { choosingFolder = true }
+            Button("Sync from share folder now") {
+              start(title: "Syncing models", kind: "sync") { ModelSync.run(log: $0) }
+            }
+            .disabled(!ModelSync.hasFolder)
             Button("From app folder") {
               start(title: "Importing", kind: "import") { ImportFiles.runFromAppFolder(log: $0) }
             }
@@ -103,9 +111,25 @@ struct ContentView: View {
         }
       }
     }
+    .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
+      switch result {
+      case .success(let folder):
+        do {
+          try ModelSync.remember(folder: folder)
+          start(title: "Syncing models", kind: "sync") { ModelSync.run(log: $0) }
+        } catch {
+          report = "Could not remember that folder: \(error.localizedDescription)"
+        }
+      case .failure(let error):
+        report = "The folder picker failed: \(error.localizedDescription)"
+      }
+    }
     .onAppear {
       if let unfinished = ReportStore.unfinishedReports().first {
         crashedReport = ReportStore.markSeen(unfinished)
+      } else if ModelSync.hasFolder && running == nil {
+        // Pick up new model files from the share folder on every launch.
+        start(title: "Syncing models", kind: "sync") { ModelSync.run(log: $0) }
       }
     }
   }
