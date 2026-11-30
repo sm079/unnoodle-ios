@@ -1,3 +1,4 @@
 version: 1
 bundleID: dev.genlab.GenLab
+infoPath: Info.plist
 entitlementsPath: GenLab.entitlements

@@ -4,6 +4,7 @@ import UIKit
 struct ContentView: View {
   @State private var report = ""
   @State private var running = false
+  @State private var savedReport: URL?
 
   var body: some View {
     NavigationStack {
@@ -16,7 +17,12 @@ struct ContentView: View {
       }
       .navigationTitle("Engine bench")
       .toolbar {
-        ToolbarItem(placement: .topBarLeading) {
+        ToolbarItemGroup(placement: .topBarLeading) {
+          if let savedReport, !running {
+            ShareLink(item: savedReport) {
+              Label("Export", systemImage: "square.and.arrow.up")
+            }
+          }
           Button("Copy") { UIPasteboard.general.string = report }
             .disabled(report.isEmpty || running)
         }
@@ -31,11 +37,19 @@ struct ContentView: View {
   private func run() {
     running = true
     report = ""
+    savedReport = nil
     Task.detached(priority: .userInitiated) {
+      var lines: [String] = []
       Benchmark.run { line in
+        lines.append(line)
         Task { @MainActor in report += line + "\n" }
       }
-      await MainActor.run { running = false }
+      let text = lines.joined(separator: "\n") + "\n"
+      let url = try? ReportStore.save(text, kind: "bench")
+      await MainActor.run {
+        savedReport = url
+        running = false
+      }
     }
   }
 }
