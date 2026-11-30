@@ -67,6 +67,25 @@ enum ImportFiles {
   }
 
   private static func handle(_ url: URL, log: @escaping (String) -> Void) throws {
+    try FileManager.default.createDirectory(
+      at: ModelFiles.directory, withIntermediateDirectories: true)
+    // Models converted on the PC (tools/convert_moss.py): an s4nnc store plus its
+    // -tensordata file. Copied as they are into the models folder.
+    let name = url.lastPathComponent
+    if name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata") {
+      let target = ModelFiles.directory.appendingPathComponent(name)
+      let start = Date()
+      // The earlier on-device Q6_K store is superseded; free its space.
+      try? FileManager.default.removeItem(
+        at: ModelFiles.directory.appendingPathComponent("moss-image.sqlite3"))
+      try? FileManager.default.removeItem(at: target)
+      try FileManager.default.copyItem(at: url, to: target)
+      let size = (try? FileManager.default.attributesOfItem(atPath: target.path)[.size] as? Int) ?? 0
+      log(
+        "copied to models folder: \(size / 1_048_576) MB in "
+          + String(format: "%.0f s", Date().timeIntervalSince(start)))
+      return
+    }
     let file = try SafeTensorsFile(url: url)
     log("\(file.entries.count) tensors, metadata \(file.metadata)")
     try FileManager.default.createDirectory(

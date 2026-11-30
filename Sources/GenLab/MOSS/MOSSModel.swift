@@ -56,7 +56,9 @@ final class MOSSBindings {
     _ count: Int, _ source: String, bias: Bool, name: String,
     transforms: [MOSSBinding.Transform] = [.identity], quantize: Bool = false
   ) -> Dense {
-    let model = Dense(count: count, noBias: !bias, name: name)
+    // Named after the source tensor so every parameter id is unique and predictable
+    // ("t-<source>-0-0" weight, "-0-1" bias); the PC converter writes the same ids.
+    let model = Dense(count: count, noBias: !bias, name: source)
     all.append(
       MOSSBinding(
         model: model, slot: .weight, source: source + ".weight", transforms: transforms,
@@ -73,7 +75,7 @@ final class MOSSBindings {
     _ x: Model.IO, _ source: String, channels: Int, perHead: Bool, name: String
   ) -> Model.IO {
     let shape: TensorShapeFormat = perHead ? .NHWC(1, 1, 1, channels) : .WC(1, channels)
-    let gain = Parameter<Float16>(.GPU(0), shape, name: name)
+    let gain = Parameter<Float16>(.GPU(0), shape, name: source)
     all.append(
       MOSSBinding(
         model: gain, slot: .parameter, source: source + ".weight",

@@ -77,7 +77,7 @@ struct ContentView: View {
             Button("From app folder") {
               start(title: "Importing", kind: "import") { ImportFiles.runFromAppFolder(log: $0) }
             }
-            Button("Pick a file…") { importing = true }
+            Button("Pick files…") { importing = true }
           }
           .disabled(running != nil)
           Menu(running == nil ? "Run" : "Running…") {
@@ -91,7 +91,7 @@ struct ContentView: View {
         }
       }
       .fileImporter(
-        isPresented: $importing, allowedContentTypes: [.data, .item], allowsMultipleSelection: false
+        isPresented: $importing, allowedContentTypes: [.data, .item], allowsMultipleSelection: true
       ) { result in
         switch result {
         case .success(let urls) where !urls.isEmpty:
