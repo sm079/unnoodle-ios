@@ -31,5 +31,18 @@ enum DeviceInfo {
 
   static func availableMemoryMB() -> Int { mb(os_proc_available_memory()) }
 
+  /// The app's physical footprint, the figure iOS's memory limit applies to.
+  static func footprintMB() -> Int {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? mb(Int(info.phys_footprint)) : -1
+  }
+
   private static func mb(_ bytes: Int) -> Int { bytes / 1_048_576 }
 }

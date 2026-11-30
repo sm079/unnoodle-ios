@@ -1,16 +1,25 @@
 import SwiftUI
 import UIKit
+import UniformTypeIdentifiers
 
 /// Diagnostic suites the app can run; each produces a saved, exportable report.
 enum Suite: String, CaseIterable, Identifiable {
+  case moss = "MOSS check"
   case quant = "Quant bench"
   case engine = "Engine bench"
 
   var id: String { rawValue }
-  var reportKind: String { self == .quant ? "quant" : "bench" }
+  var reportKind: String {
+    switch self {
+    case .moss: return "moss"
+    case .quant: return "quant"
+    case .engine: return "bench"
+    }
+  }
 
   func run(log: @escaping (String) -> Void) {
     switch self {
+    case .moss: MOSSCheck.run(log: log)
     case .quant: QuantBenchmark.run(log: log)
     case .engine: Benchmark.run(log: log)
     }
@@ -19,9 +28,10 @@ enum Suite: String, CaseIterable, Identifiable {
 
 struct ContentView: View {
   @State private var report = ""
-  @State private var running: Suite?
+  @State private var running: String?
   @State private var savedReport: URL?
   @State private var crashedReport: URL?
+  @State private var importing = false
 
   var body: some View {
     NavigationStack {
@@ -41,13 +51,13 @@ struct ContentView: View {
           .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
           .padding(.horizontal)
         }
-        Text(report.isEmpty ? "Pick a suite from Run." : report)
+        Text(report.isEmpty ? "Import model files, or pick a suite from Run." : report)
           .font(.system(.footnote, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding()
           .textSelection(.enabled)
       }
-      .navigationTitle(running?.rawValue ?? "GenLab")
+      .navigationTitle(running ?? "GenLab")
       .toolbar {
         ToolbarItemGroup(placement: .topBarLeading) {
           if let savedReport, running == nil {
@@ -58,14 +68,24 @@ struct ContentView: View {
           Button("Copy") { UIPasteboard.general.string = report }
             .disabled(report.isEmpty || running != nil)
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button("Import") { importing = true }
+            .disabled(running != nil)
           Menu(running == nil ? "Run" : "Running…") {
             ForEach(Suite.allCases) { suite in
-              Button(suite.rawValue) { run(suite) }
+              Button(suite.rawValue) {
+                start(title: suite.rawValue, kind: suite.reportKind) { suite.run(log: $0) }
+              }
             }
           }
           .disabled(running != nil)
         }
+      }
+      .fileImporter(
+        isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true
+      ) { result in
+        guard case .success(let urls) = result, !urls.isEmpty else { return }
+        start(title: "Importing", kind: "import") { ImportFiles.run(urls: urls, log: $0) }
       }
     }
     .onAppear {
@@ -75,14 +95,18 @@ struct ContentView: View {
     }
   }
 
-  private func run(_ suite: Suite) {
-    running = suite
+  /// Runs `body` off the main thread, streaming its log to the screen and to a
+  /// crash-safe report file.
+  private func start(title: String, kind: String, _ body: @escaping (@escaping (String) -> Void) -> Void) {
+    running = title
     report = ""
     savedReport = nil
     crashedReport = nil
+    // Keep the screen on: imports and checks take minutes.
+    UIApplication.shared.isIdleTimerDisabled = true
     Task.detached(priority: .userInitiated) {
-      let live = ReportStore.LiveReport(kind: suite.reportKind)
-      suite.run { line in
+      let live = ReportStore.LiveReport(kind: kind)
+      body { line in
         live.append(line)
         Task { @MainActor in report += line + "\n" }
       }
@@ -90,6 +114,7 @@ struct ContentView: View {
       await MainActor.run {
         savedReport = url
         running = nil
+        UIApplication.shared.isIdleTimerDisabled = false
       }
     }
   }
