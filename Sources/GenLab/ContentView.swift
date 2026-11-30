@@ -51,7 +51,7 @@ struct ContentView: View {
           .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 10))
           .padding(.horizontal)
         }
-        Text(report.isEmpty ? "Import model files, or pick a suite from Run." : report)
+        Text(report.isEmpty ? "Copy model files into On My iPhone › GenLab (Files app), then Import › From GenLab folder. Or pick a suite from Run." : report)
           .font(.system(.footnote, design: .monospaced))
           .frame(maxWidth: .infinity, alignment: .leading)
           .padding()
@@ -69,8 +69,13 @@ struct ContentView: View {
             .disabled(report.isEmpty || running != nil)
         }
         ToolbarItemGroup(placement: .topBarTrailing) {
-          Button("Import") { importing = true }
-            .disabled(running != nil)
+          Menu("Import") {
+            Button("From GenLab folder") {
+              start(title: "Importing", kind: "import") { ImportFiles.runFromAppFolder(log: $0) }
+            }
+            Button("Pick a file…") { importing = true }
+          }
+          .disabled(running != nil)
           Menu(running == nil ? "Run" : "Running…") {
             ForEach(Suite.allCases) { suite in
               Button(suite.rawValue) {
@@ -82,10 +87,16 @@ struct ContentView: View {
         }
       }
       .fileImporter(
-        isPresented: $importing, allowedContentTypes: [.item], allowsMultipleSelection: true
+        isPresented: $importing, allowedContentTypes: [.data, .item], allowsMultipleSelection: false
       ) { result in
-        guard case .success(let urls) = result, !urls.isEmpty else { return }
-        start(title: "Importing", kind: "import") { ImportFiles.run(urls: urls, log: $0) }
+        switch result {
+        case .success(let urls) where !urls.isEmpty:
+          start(title: "Importing", kind: "import") { ImportFiles.run(urls: urls, log: $0) }
+        case .success:
+          report = "No file was picked."
+        case .failure(let error):
+          report = "The file picker failed: \(error.localizedDescription)"
+        }
       }
     }
     .onAppear {
