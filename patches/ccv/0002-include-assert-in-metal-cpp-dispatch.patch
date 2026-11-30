@@ -1,0 +1,12 @@
+diff --git a/lib/nnc/mfa/3rdparty/metal-cpp/Dispatch.hpp b/lib/nnc/mfa/3rdparty/metal-cpp/Dispatch.hpp
+index da6ab0f5..a7098a9a 100644
+--- a/lib/nnc/mfa/3rdparty/metal-cpp/Dispatch.hpp
++++ b/lib/nnc/mfa/3rdparty/metal-cpp/Dispatch.hpp
+@@ -27,6 +27,7 @@
+ #ifndef _H_DISPATCH
+ #define _H_DISPATCH
+ 
++#include <assert.h>
+ #include <AvailabilityMacros.h>
+ #include <dispatch/dispatch.h>
+ #include <errno.h>

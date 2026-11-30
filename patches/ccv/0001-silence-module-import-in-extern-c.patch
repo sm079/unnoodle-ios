@@ -1,0 +1,16 @@
+diff --git a/lib/nnc/mfa/ccv_nnc_mfa.hpp b/lib/nnc/mfa/ccv_nnc_mfa.hpp
+index 4710494a..e2203237 100644
+--- a/lib/nnc/mfa/ccv_nnc_mfa.hpp
++++ b/lib/nnc/mfa/ccv_nnc_mfa.hpp
+@@ -1,6 +1,11 @@
+ #ifndef GUARD_ccv_nnc_mfa_hpp
+ #define GUARD_ccv_nnc_mfa_hpp
+ 
++// Built as a SwiftPM dependency, ccv.h is a clang module; importing it inside
++// extern "C" is diagnosed as an error even though the C linkage is correct.
++#ifdef __clang__
++#pragma clang diagnostic ignored "-Wmodule-import-in-extern-c"
++#endif
+ #ifdef __cplusplus
+ extern "C" {
+ #endif

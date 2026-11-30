@@ -1,0 +1,23 @@
+# SwiftPM / xtool build output
+.build/
+.swiftpm/
+xtool/
+*.ipa
+*.app/
+
+# Model weights and other large binaries
+*.safetensors
+*.ckpt
+*.gguf
+*.bin
+*.pt
+*.pth
+
+# Python
+__pycache__/
+.venv/
+
+# Local environment
+.env
+.env.*
+.DS_Store
