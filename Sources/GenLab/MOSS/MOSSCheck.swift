@@ -75,7 +75,8 @@ enum MOSSCheck {
     func runBlocks(
       _ x: DynamicGraph.Tensor<Float16>, rotary: DynamicGraph.Tensor<Float16>,
       modulation: DynamicGraph.Tensor<Float16>, layers: Int, key: (Int) -> String,
-      codec: DynamicGraph.Store.Codec
+      codec: DynamicGraph.Store.Codec,
+      after: ((Int, DynamicGraph.Tensor<Float16>) -> Void)? = nil
     ) throws -> DynamicGraph.Tensor<Float16> {
       var x = x
       block.compile(inputs: x, rotary, modulation)
@@ -89,6 +90,7 @@ enum MOSSCheck {
           let t2 = DispatchTime.now().uptimeNanoseconds
           loadSeconds += Double(t1 - t0) / 1e9
           computeSeconds += Double(t2 - t1) / 1e9
+          after?(layer, x)
         }
         if layer % 10 == 9 {
           progress?("block \(layer + 1)/\(layers), footprint \(DeviceInfo.footprintMB()) MB")
@@ -134,14 +136,50 @@ enum MOSSCheck {
             key: { "fp16layer.\($0)" }, codec: [])
           log(compare("hidden_after_\(truncated)_layers", fp16, reference, label: "\(truncated) blocks fp16"))
 
-          runner.loadSeconds = 0
-          runner.computeSeconds = 0
+          // Cumulative: quantized blocks from the start, error after each block.
+          var cumulative = [Double](repeating: .nan, count: MOSSConfig.layers)
           let full = try runner.runBlocks(
             joint, rotary: inputs.rotary, modulation: modulation, layers: MOSSConfig.layers,
-            key: { "layer.\($0)" }, codec: format.codec)
+            key: { "layer.\($0)" }, codec: format.codec
+          ) { layer, x in
+            if let expected = try? reference.floats("hidden_layer_\(layer)") {
+              cumulative[layer] = relativeError(expected, x)
+            }
+          }
           log(compare("hidden_final", full, reference, label: "42 blocks \(format.rawValue)"))
           let output = try runner.runHead(full, headModulation: headModulation)
           log(compare("output", output, reference, label: "output \(format.rawValue)"))
+
+          // Teacher-forced: each quantized block gets the reference input for that
+          // block, so its error is its own, not inherited from earlier blocks.
+          var own = [Double](repeating: .nan, count: MOSSConfig.layers)
+          let pixels = grid * grid
+          for layer in 0..<MOSSConfig.layers {
+            try autoreleasepool {
+              let input: [Float] =
+                layer == 0
+                ? try reference.floats("video_embedding") + reference.floats("text_embedding")
+                : try reference.floats("hidden_layer_\(layer - 1)")
+              var cpu = Tensor<Float16>(.CPU, .WC(pixels + textLength, 3072))
+              cpu.withUnsafeMutableBytes { raw in
+                let p = raw.bindMemory(to: Float16.self)
+                for i in 0..<input.count { p[i] = Float16(input[i]) }
+              }
+              let x = graph.variable(cpu.toGPU(0))
+              let y = try runner.runBlocks(
+                x, rotary: inputs.rotary, modulation: modulation, layers: 1,
+                key: { _ in "layer.\(layer)" }, codec: format.codec)
+              own[layer] = relativeError(try reference.floats("hidden_layer_\(layer)"), y)
+            }
+          }
+          log("")
+          log("per-block rel.err, \(format.rawValue): cumulative / own (teacher-forced)")
+          for row in stride(from: 0, to: MOSSConfig.layers, by: 3) {
+            log(
+              (row..<min(row + 3, MOSSConfig.layers)).map {
+                String(format: "L%02d %.4f/%.4f", $0, cumulative[$0], own[$0])
+              }.joined(separator: "  "))
+          }
         } catch {
           failure = error
         }
@@ -168,13 +206,24 @@ enum MOSSCheck {
           joint.joined()
           let t1 = DispatchTime.now().uptimeNanoseconds
           log("pre: \(ms(t1 - t0)) ms, footprint \(DeviceInfo.footprintMB()) MB")
-          let x = try runner.runBlocks(
-            joint, rotary: inputs.rotary, modulation: modulation, layers: MOSSConfig.layers,
-            key: { "layer.\($0)" }, codec: format.codec)
-          log(
-            "42 blocks: load \(String(format: "%.2f", runner.loadSeconds)) s, "
-              + "compute \(String(format: "%.2f", runner.computeSeconds)) s, "
-              + "footprint \(DeviceInfo.footprintMB()) MB, available \(DeviceInfo.availableMemoryMB()) MB")
+          var x = joint
+          // Pass 1 includes compiling shaders for these shapes; pass 2 is a steady step.
+          for pass in 1...2 {
+            runner.loadSeconds = 0
+            runner.computeSeconds = 0
+            var first = 0.0
+            x = try runner.runBlocks(
+              joint, rotary: inputs.rotary, modulation: modulation, layers: MOSSConfig.layers,
+              key: { "layer.\($0)" }, codec: format.codec
+            ) { layer, _ in
+              if layer == 0 { first = runner.loadSeconds + runner.computeSeconds }
+            }
+            log(
+              "pass \(pass), 42 blocks: load \(String(format: "%.2f", runner.loadSeconds)) s, "
+                + "compute \(String(format: "%.2f", runner.computeSeconds)) s "
+                + "(block 1: \(String(format: "%.2f", first)) s), "
+                + "footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())")
+          }
           let t2 = DispatchTime.now().uptimeNanoseconds
           let out = try runner.runHead(x, headModulation: headModulation)
           out.joined()
@@ -226,6 +275,23 @@ enum MOSSCheck {
       textRotary: graph.variable(mossRotary(grid: grid, textLength: textLength, textOnly: true).toGPU(0)),
       rotary: graph.variable(mossRotary(grid: grid, textLength: textLength).toGPU(0)),
       time: graph.variable(mossTimeSinusoid(500).toGPU(0)))
+  }
+
+  private static func relativeError(_ expected: [Float], _ actual: DynamicGraph.Tensor<Float16>)
+    -> Double
+  {
+    let cpu = actual.rawValue.toCPU()
+    var diff = 0.0
+    var norm = 0.0
+    cpu.withUnsafeBytes { raw in
+      let p = raw.bindMemory(to: Float16.self)
+      for i in 0..<min(p.count, expected.count) {
+        let d = Double(p[i]) - Double(expected[i])
+        diff += d * d
+        norm += Double(expected[i]) * Double(expected[i])
+      }
+    }
+    return (diff / max(norm, 1e-30)).squareRoot()
   }
 
   /// Relative L2 error and max abs difference against a reference tensor.

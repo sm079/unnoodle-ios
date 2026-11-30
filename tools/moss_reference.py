@@ -130,7 +130,8 @@ def main(src, out):
     latents = torch.randn(1, LATENT, GRID, GRID, generator=gen)
     context = torch.randn(1, TEXT_TOKENS, TEXT_DIM, generator=gen)
     taps = {"input_latents": latents.clone(), "input_context": context.clone(),
-            "input_timestep": torch.tensor([TIMESTEP])}
+            "input_timestep": torch.tensor([TIMESTEP]),
+            "modulation": None}
     latents, context = latents.to(device), context.to(device)
 
     half = FREQ_DIM // 2
@@ -142,6 +143,7 @@ def main(src, out):
                W.get("time_embedding.2.bias"))
     mod = linear(t, W.get("shared_block_modulation.weight"),
                  W.get("shared_block_modulation.bias")).view(1, 6, -1)
+    taps["modulation"] = mod.reshape(1, -1).cpu()
     head = linear(t, W.get("video_head_modulation.weight"),
                   W.get("video_head_modulation.bias")).view(1, 2, -1)
     taps["time_embedding"] = t.cpu()
@@ -177,6 +179,9 @@ def main(src, out):
         y = rms_norm(x, W.get(p + "norm2.weight")) * (1 + scale_f[:, None]) + shift_f[:, None]
         hidden, gate = linear(y, W.get(p + "proj.ffn_up_gate.weight")).chunk(2, -1)
         x = x + linear(situ(hidden, gate), W.get(p + "proj.ffn_down.weight")) * gate_f[:, None]
+        # Every block's output (fp16 to keep the file small) lets the app feed each
+        # quantized block the exact reference input and measure its own error.
+        taps[f"hidden_layer_{layer}"] = x[0].cpu().half()
         if layer + 1 == TRUNCATED_LAYERS:
             taps[f"hidden_after_{TRUNCATED_LAYERS}_layers"] = x[0].cpu()
         if layer % 10 == 0:
@@ -186,10 +191,13 @@ def main(src, out):
     v = v * (1 + head[:, 1, None]) + head[:, 0, None]
     v = linear(v, W.get("final_linear_video.weight"))
     taps["output"] = v[0].cpu()  # [pixels, 128], token-major
-    save_file({k: t.contiguous().float() for k, t in taps.items()}, out,
+    save_file({k: t.contiguous() if t.dtype == torch.float16 else t.contiguous().float()
+               for k, t in taps.items()}, out,
               metadata={"grid": str(GRID), "text_tokens": str(TEXT_TOKENS),
                         "timestep": str(TIMESTEP), "truncated_layers": str(TRUNCATED_LAYERS)})
     for k, t in taps.items():
+        if k.startswith("hidden_layer_"):
+            continue
         print(f"{k:28s} {tuple(t.shape)}  rms {t.float().square().mean().sqrt():.4f}")
     print("wrote", out)
 
