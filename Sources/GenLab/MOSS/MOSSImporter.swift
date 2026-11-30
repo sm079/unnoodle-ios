@@ -11,6 +11,36 @@ enum ModelFiles {
   static var mossReference: URL {
     directory.appendingPathComponent("moss-check-reference.safetensors")
   }
+
+  /// Inside LiveContainer, installing a new build can give it a fresh data folder
+  /// (…/Data/Application/<id>/Documents) next to the old one. Moves converted models
+  /// left in sibling folders into this one; a rename on the same volume, so instant.
+  /// Returns a line per file moved.
+  @discardableResult
+  static func adoptModelsFromPreviousInstalls() -> [String] {
+    let fm = FileManager.default
+    let documents = directory.deletingLastPathComponent()
+    let applications = documents.deletingLastPathComponent().deletingLastPathComponent()
+    guard applications.lastPathComponent == "Application",
+      let siblings = try? fm.contentsOfDirectory(at: applications, includingPropertiesForKeys: nil)
+    else { return [] }
+    var moved: [String] = []
+    try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
+    for sibling in siblings where sibling.lastPathComponent != documents.deletingLastPathComponent().lastPathComponent {
+      let models = sibling.appendingPathComponent("Documents/Models")
+      guard let files = try? fm.contentsOfDirectory(at: models, includingPropertiesForKeys: nil) else {
+        continue
+      }
+      for file in files where !file.lastPathComponent.hasSuffix(".partial") {
+        let target = directory.appendingPathComponent(file.lastPathComponent)
+        guard !fm.fileExists(atPath: target.path) else { continue }
+        if (try? fm.moveItem(at: file, to: target)) != nil {
+          moved.append("moved \(file.lastPathComponent) from previous install \(sibling.lastPathComponent)")
+        }
+      }
+    }
+    return moved
+  }
 }
 
 /// Storage format for the large block projections.

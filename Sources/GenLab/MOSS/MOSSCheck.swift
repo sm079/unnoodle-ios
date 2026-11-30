@@ -12,6 +12,7 @@ import NNC
 enum MOSSCheck {
   static func run(log: @escaping (String) -> Void) {
     log(DeviceInfo.summary())
+    for line in ModelFiles.adoptModelsFromPreviousInstalls() { log(line) }
     guard FileManager.default.fileExists(atPath: ModelFiles.mossStore.path) else {
       log("No imported model. Use Import and pick the MOSS safetensors file.")
       return
