@@ -49,6 +49,7 @@ enum MOSSCheck {
     let head: Model
     var loadSeconds = 0.0
     var computeSeconds = 0.0
+    var progress: ((String) -> Void)?
 
     init(graph: DynamicGraph, store: DynamicGraph.Store, grid: Int, textLength: Int) {
       self.graph = graph
@@ -79,14 +80,19 @@ enum MOSSCheck {
       var x = x
       block.compile(inputs: x, rotary, modulation)
       for layer in 0..<layers {
-        let t0 = DispatchTime.now().uptimeNanoseconds
-        try store.read(key(layer), model: block, strict: true, codec: codec.union(.jit))
-        let t1 = DispatchTime.now().uptimeNanoseconds
-        x = block(inputs: x, rotary, modulation)[0].as(of: Float16.self)
-        x.joined()
-        let t2 = DispatchTime.now().uptimeNanoseconds
-        loadSeconds += Double(t1 - t0) / 1e9
-        computeSeconds += Double(t2 - t1) / 1e9
+        try autoreleasepool {
+          let t0 = DispatchTime.now().uptimeNanoseconds
+          try store.read(key(layer), model: block, strict: true, codec: codec.union(.jit))
+          let t1 = DispatchTime.now().uptimeNanoseconds
+          x = block(inputs: x, rotary, modulation)[0].as(of: Float16.self)
+          x.joined()
+          let t2 = DispatchTime.now().uptimeNanoseconds
+          loadSeconds += Double(t1 - t0) / 1e9
+          computeSeconds += Double(t2 - t1) / 1e9
+        }
+        if layer % 10 == 9 {
+          progress?("block \(layer + 1)/\(layers), footprint \(DeviceInfo.footprintMB()) MB")
+        }
       }
       return x
     }
@@ -115,6 +121,7 @@ enum MOSSCheck {
       graph.openStore(ModelFiles.mossStore.path, flags: .readOnly) { store in
         do {
           let runner = Runner(graph: graph, store: store, grid: grid, textLength: textLength)
+          runner.progress = log
           let inputs = try referenceInputs(
             reference, graph: graph, grid: grid, textLength: textLength, timestep: timestep)
           let (joint, modulation, headModulation) = try runner.runPre(inputs)
@@ -154,6 +161,7 @@ enum MOSSCheck {
       graph.openStore(ModelFiles.mossStore.path, flags: .readOnly) { store in
         do {
           let runner = Runner(graph: graph, store: store, grid: grid, textLength: textLength)
+          runner.progress = log
           let inputs = randomInputs(graph: graph, grid: grid, textLength: textLength)
           let t0 = DispatchTime.now().uptimeNanoseconds
           let (joint, modulation, headModulation) = try runner.runPre(inputs)

@@ -123,10 +123,14 @@ final class MOSSImporter {
       graph.openStore(partial.path) { store in
         do {
           for binding in preBindings {
-            try write(binding, source: binding.source, key: "pre", store: store, quantize: false)
+            try autoreleasepool {
+              try write(binding, source: binding.source, key: "pre", store: store, quantize: false)
+            }
           }
           for binding in headBindings {
-            try write(binding, source: binding.source, key: "head", store: store, quantize: false)
+            try autoreleasepool {
+              try write(binding, source: binding.source, key: "head", store: store, quantize: false)
+            }
           }
           log("pre + head written")
           for layer in 0..<MOSSConfig.layers {
@@ -134,17 +138,23 @@ final class MOSSImporter {
             for binding in blockBindings {
               let name = binding.source.replacingOccurrences(
                 of: "layers.", with: "layers.\(layer).")
-              try write(
-                binding, source: name, key: "layer.\(layer)", store: store,
-                quantize: binding.quantize)
-              if layer < Self.fp16CheckLayers {
+              // File reads and conversions hand back autoreleased buffers; without a
+              // pool per tensor they pile up for the whole import and iOS kills the app.
+              try autoreleasepool {
                 try write(
-                  binding, source: name, key: "fp16layer.\(layer)", store: store, quantize: false)
+                  binding, source: name, key: "layer.\(layer)", store: store,
+                  quantize: binding.quantize)
+                if layer < Self.fp16CheckLayers {
+                  try write(
+                    binding, source: name, key: "fp16layer.\(layer)", store: store,
+                    quantize: false)
+                }
               }
             }
             log(
               "layer \(layer + 1)/\(MOSSConfig.layers) "
-                + String(format: "%.1f s", Date().timeIntervalSince(t0)))
+                + String(format: "%.1f s", Date().timeIntervalSince(t0))
+                + ", footprint \(DeviceInfo.footprintMB()) MB, available \(DeviceInfo.availableMemoryMB()) MB")
           }
         } catch {
           failure = error
