@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// Diagnostic suites the app can run; each produces a saved, exportable report.
 enum Suite: String, CaseIterable, Identifiable {
+  case pipeline = "Pipeline check"
   case moss = "MOSS check"
   case quant = "Quant bench"
   case engine = "Engine bench"
@@ -11,6 +12,7 @@ enum Suite: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var reportKind: String {
     switch self {
+    case .pipeline: return "pipeline"
     case .moss: return "moss"
     case .quant: return "quant"
     case .engine: return "bench"
@@ -19,6 +21,7 @@ enum Suite: String, CaseIterable, Identifiable {
 
   func run(log: @escaping (String) -> Void) {
     switch self {
+    case .pipeline: PipelineCheck.run(log: log)
     case .moss: MOSSCheck.run(log: log)
     case .quant: QuantBenchmark.run(log: log)
     case .engine: Benchmark.run(log: log)
@@ -26,7 +29,7 @@ enum Suite: String, CaseIterable, Identifiable {
   }
 }
 
-struct ContentView: View {
+struct DiagnosticsView: View {
   @State private var report = ""
   @State private var running: String?
   @State private var savedReport: URL?
@@ -35,7 +38,7 @@ struct ContentView: View {
   @State private var choosingFolder = false
 
   var body: some View {
-    NavigationStack {
+    VStack(spacing: 0) {
       ScrollView {
         if let crashedReport {
           VStack(alignment: .leading, spacing: 8) {
@@ -64,7 +67,7 @@ struct ContentView: View {
           .padding()
           .textSelection(.enabled)
       }
-      .navigationTitle(running ?? "GenLab")
+      .navigationTitle(running ?? "Diagnostics")
       .toolbar {
         ToolbarItemGroup(placement: .topBarLeading) {
           if let savedReport, running == nil {

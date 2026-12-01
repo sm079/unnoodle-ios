@@ -196,20 +196,69 @@ def dims_blob(dims):
     return struct.pack("<12i", *dims)
 
 
+DTYPE_F32 = 0x04000
+
+
+class StoreWriter:
+    """Writes an s4nnc DynamicGraph.Store: SQLite `tensors` rows plus a
+    -tensordata file for q8p payloads."""
+
+    def __init__(self, path):
+        self.path = path
+        self.data_path = path + "-tensordata"
+        for p in (path, self.data_path):
+            if os.path.exists(p):
+                os.remove(p)
+        self.db = sqlite3.connect(path)
+        self.db.execute("CREATE TABLE IF NOT EXISTS tensors (name TEXT, type INTEGER, "
+                        "format INTEGER, datatype INTEGER, dim BLOB, data BLOB, "
+                        "PRIMARY KEY (name))")
+        self.external = None
+        self.worst = (0.0, "")
+
+    def _insert(self, row):
+        self.db.execute("REPLACE INTO tensors (name, type, format, datatype, dim, data) "
+                        "VALUES (?, ?, ?, ?, ?, ?)", row)
+
+    def plain(self, key, tensor, dims, fmt=FORMAT_NCHW, float32=False):
+        t = tensor.to(torch.float32 if float32 else torch.float16).contiguous()
+        assert t.numel() == math.prod(dims), (key, t.shape, dims)
+        self._insert((key, CPU_MEMORY, fmt, DTYPE_F32 if float32 else DTYPE_F16,
+                      dims_blob(dims), t.cpu().numpy().tobytes()))
+
+    def q8p(self, key, tensor, label=""):
+        """2-D weight as q8p in the external data file."""
+        t16 = tensor.to(torch.float16).contiguous()
+        rows, cols = t16.shape
+        payload, decoded = kmeans_q8p(t16.reshape(-1))
+        err = ((decoded.float() - t16.reshape(-1).float()).norm() / t16.float().norm()).item()
+        self.worst = max(self.worst, (err, label or key))
+        if self.external is None:
+            self.external = open(self.data_path, "wb")
+        offset = (self.external.tell() + CHUNK - 1) // CHUNK * CHUNK
+        self.external.seek(offset)
+        self.external.write(payload)
+        record = struct.pack("<IIQQ", BLOCK, 0, offset, len(payload))
+        self._insert((key, (Q8P_EXTERNAL << 32) | CPU_MEMORY, FORMAT_NCHW, DTYPE_F16,
+                      dims_blob((rows, cols)), record))
+
+    def close(self):
+        self.db.commit()
+        self.db.close()
+        if self.external is not None:
+            self.external.close()
+        size = os.path.getsize(self.path)
+        if os.path.exists(self.data_path):
+            size += os.path.getsize(self.data_path)
+        return size
+
+
 def main(src, out):
     device = "cuda" if torch.cuda.is_available() else "cpu"
     source = Source(src, device)
-    data_path = out + "-tensordata"
-    for path in (out, data_path):
-        if os.path.exists(path):
-            os.remove(path)
-    db = sqlite3.connect(out)
-    db.execute("CREATE TABLE IF NOT EXISTS tensors (name TEXT, type INTEGER, format INTEGER, "
-               "datatype INTEGER, dim BLOB, data BLOB, PRIMARY KEY (name))")
-    external = open(data_path, "wb")
+    store = StoreWriter(out)
     items = bindings()
     start = time.time()
-    worst = (0.0, "")
     for i, (base, slot, transforms) in enumerate(items):
         t = source.tensor(base, "bias" if slot == "bias" else "weight")
         for transform in transforms:
@@ -218,44 +267,24 @@ def main(src, out):
             else:
                 _, row_start = transform
                 t = interleave_rows(t, row_start, HEADS)
-        t16 = t.to(torch.float16).contiguous()
         index = 1 if slot == "bias" else 0
         key = f"__dit__[t-{base}-0-{index}]"
         if slot == "weight" and base.startswith("layers."):
             # Block projections (93% of the weights) as q8p. The embedders, time and
             # modulation projections have extreme outliers and stay fp16.
-            rows, cols = t16.shape
-            payload, decoded = kmeans_q8p(t16.reshape(-1))
-            err = ((decoded.float() - t16.reshape(-1).float()).norm() / t16.float().norm()).item()
-            worst = max(worst, (err, base))
-            offset = (external.tell() + CHUNK - 1) // CHUNK * CHUNK
-            external.seek(offset)
-            external.write(payload)
-            record = struct.pack("<IIQQ", BLOCK, 0, offset, len(payload))
-            row = (key, (Q8P_EXTERNAL << 32) | CPU_MEMORY, FORMAT_NCHW, DTYPE_F16,
-                   dims_blob((rows, cols)), record)
+            store.q8p(key, t, label=base)
+        elif slot == "weight":
+            store.plain(key, t, tuple(t.shape))
+        elif slot == "bias":
+            store.plain(key, t, (t.numel(),))
+        elif slot == "param_head":
+            store.plain(key, t, (1, 1, 1, t.numel()), fmt=FORMAT_NHWC)
         else:
-            if slot == "weight":
-                fmt, dims = FORMAT_NCHW, tuple(t16.shape)
-            elif slot == "bias":
-                fmt, dims = FORMAT_NCHW, (t16.numel(),)
-            elif slot == "param_head":
-                fmt, dims = FORMAT_NHWC, (1, 1, 1, t16.numel())
-            else:
-                fmt, dims = FORMAT_NHWC, (1, t16.numel())
-            row = (key, CPU_MEMORY, fmt, DTYPE_F16, dims_blob(dims),
-                   t16.cpu().numpy().tobytes())
-        db.execute("REPLACE INTO tensors (name, type, format, datatype, dim, data) "
-                   "VALUES (?, ?, ?, ?, ?, ?)", row)
+            store.plain(key, t, (1, t.numel()), fmt=FORMAT_NHWC)
         if base.startswith("layers.") and base.endswith("ffn_down") or i == len(items) - 1:
-            done = i + 1
-            elapsed = time.time() - start
-            print(f"{done}/{len(items)} tensors, {elapsed:.0f} s, "
-                  f"worst q8p rel.err so far {worst[0]:.4f} ({worst[1]})", flush=True)
-    db.commit()
-    db.close()
-    external.close()
-    size = os.path.getsize(out) + os.path.getsize(data_path)
+            print(f"{i + 1}/{len(items)} tensors, {time.time() - start:.0f} s, "
+                  f"worst q8p rel.err so far {store.worst[0]:.4f} ({store.worst[1]})", flush=True)
+    size = store.close()
     print(f"wrote {out} (+ -tensordata), {size / 2**20:.0f} MB, {len(items)} tensors, "
           f"{time.time() - start:.0f} s")
 

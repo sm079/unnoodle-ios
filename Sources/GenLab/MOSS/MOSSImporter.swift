@@ -114,6 +114,26 @@ enum MOSSLayout {
     }
   }
 
+  /// `hadamard256()` as row-major Floats, for CPU use.
+  static func hadamard256Floats() -> [Float] {
+    let h4: [[Float]] = [[1, 1, 1, -1], [1, 1, -1, 1], [1, -1, 1, 1], [-1, 1, 1, 1]]
+    var out = [Float](repeating: 0, count: 256 * 256)
+    for i in 0..<256 {
+      for j in 0..<256 {
+        var v: Float = 1
+        var a = i
+        var b = j
+        for _ in 0..<4 {
+          v *= h4[a & 3][b & 3]
+          a >>= 2
+          b >>= 2
+        }
+        out[i * 256 + j] = v / 16
+      }
+    }
+    return out
+  }
+
   /// The 256x256 regular Hadamard used by ConvRot (and ccv's HADAMARD_256):
   /// H4^⊗4 / 16, H4 = all ones except -1 on the anti-diagonal.
   static func hadamard256() -> Tensor<Float16> {

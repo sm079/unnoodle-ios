@@ -21,3 +21,6 @@ __pycache__/
 .env
 .env.*
 .DS_Store
+
+# Downloaded model assets (tokenizer etc.)
+tools/assets/

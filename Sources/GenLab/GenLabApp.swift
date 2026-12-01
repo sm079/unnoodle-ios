@@ -8,7 +8,7 @@ struct GenLabApp: App {
 
   var body: some Scene {
     WindowGroup {
-      ContentView()
+      GenerateView()
     }
   }
 }

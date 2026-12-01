@@ -135,7 +135,8 @@ private func attend(
 /// Output: velocity [pixels, 128]; with `layers` < 42 and `hiddenOutput`, the joint
 /// hidden state after that many blocks instead (for checking against the reference).
 func MOSSDiT(
-  pixels: Int, textLength: Int, layers: Int = MOSSConfig.layers, hiddenOutput: Bool = false
+  pixels: Int, textLength: Int, layers: Int = MOSSConfig.layers, hiddenOutput: Bool = false,
+  lora: Bool = false
 ) -> (Model, [MOSSBinding]) {
   let b = MOSSBindings()
   let w = MOSSConfig.width
@@ -177,6 +178,20 @@ func MOSSDiT(
     text = text + b.dense(w, p + ".ffn_down", bias: true, name: "text_ffn_down")(situ(hidden, gate))
   }
 
+  /// A block projection, plus the few-step LoRA side path `up(down(x))` when loaded
+  /// (fp16 Dense models named "<source>.lora_down" / ".lora_up").
+  func projection(
+    _ count: Int, _ source: String, _ input: Model.IO,
+    transforms: [MOSSBinding.Transform] = [.identity]
+  ) -> Model.IO {
+    let base = b.dense(count, source, bias: false, name: "", transforms: transforms, quantize: true)(
+      input)
+    guard lora else { return base }
+    let down = Dense(count: source.hasSuffix(".qkv") ? 384 : 128, noBias: true, name: source + ".lora_down")
+    let up = Dense(count: count, noBias: true, name: source + ".lora_up")
+    return base + up(down(input))
+  }
+
   // Transformer blocks over the joint [image; text] sequence.
   // Source order of the modulation: attention shift, scale, gate; FFN shift, scale, gate.
   let attentionScale = (1 + mod(1).to(.Float32)).to(.Float16)
@@ -187,24 +202,18 @@ func MOSSDiT(
     let h =
       b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1") .* attentionScale
       + mod(0)
-    let qkv = b.dense(
-      3 * w, p + ".proj.qkv", bias: false, name: "qkv",
-      transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)], quantize: true)(h)
+    let qkv = projection(
+      3 * w, p + ".proj.qkv", h, transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)])
     let attended = attend(
       qkv: qkv, length: length, rotary: rotary, bindings: b, prefix: p, name: "x")
-    x = x + b.dense(w, p + ".proj.o", bias: false, name: "out", quantize: true)(attended) .* mod(2)
+    x = x + projection(w, p + ".proj.o", attended) .* mod(2)
     let f =
       b.norm(x, p + ".norm2", channels: w, perHead: false, name: "norm2") .* ffnScale + mod(3)
-    let upGate = b.dense(
-      2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", bias: false, name: "ffn_up_gate",
-      quantize: true)(f)
+    let upGate = projection(2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", f)
     let ffn = MOSSConfig.ffn
     let hidden = columns(upGate, rows: length, total: 2 * ffn, start: 0, count: ffn)
     let gate = columns(upGate, rows: length, total: 2 * ffn, start: ffn, count: ffn)
-    x =
-      x
-      + b.dense(w, p + ".proj.ffn_down", bias: false, name: "ffn_down", quantize: true)(
-        situ(hidden, gate)) .* mod(5)
+    x = x + projection(w, p + ".proj.ffn_down", situ(hidden, gate)) .* mod(5)
   }
   let inputs = [latents, context, textRotary, rotary, time]
   if hiddenOutput {

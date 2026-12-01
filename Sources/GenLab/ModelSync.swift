@@ -8,8 +8,9 @@ import Foundation
 enum ModelSync {
   /// Files copied from the share folder: converted models and check references.
   static func isModelFile(_ name: String) -> Bool {
-    name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata")
-      || name == ModelFiles.mossReference.lastPathComponent
+    name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata") || name.hasSuffix(".bin")
+      || (name.hasSuffix(".json") && name.contains("tokenizer"))
+      || (name.hasPrefix("moss-") && name.hasSuffix("reference.safetensors"))
   }
 
   private static var bookmarkFile: URL {
