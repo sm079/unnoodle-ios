@@ -23,7 +23,9 @@ enum MOSSPipeline {
 
   static let ditStore = "moss_image_sft_q8p.ckpt"
   static let loraStore = "moss_image_4step_lora_f16.ckpt"
-  static let textStore = "qwen3.5_9b_q8p.ckpt"
+  // v2: norm gains in fp16. Large weights are unchanged and stay in the v1 data file.
+  static let textStore = "qwen3.5_9b_q8p_v2.ckpt"
+  static let textData = "qwen3.5_9b_q8p.ckpt-tensordata"
   static let embeddingFile = "qwen3.5_9b_embed_i8.bin"
   static let vaeStore = "flux2_vae_decoder_f16.ckpt"
   static let tokenizerFile = "qwen3.5_tokenizer.json"
@@ -33,7 +35,7 @@ enum MOSSPipeline {
   /// Model files the pipeline needs that are not in the models folder yet.
   static func missingFiles() -> [String] {
     let required = [
-      ditStore, ditStore + "-tensordata", loraStore, textStore, textStore + "-tensordata",
+      ditStore, ditStore + "-tensordata", loraStore, textStore, textData,
       embeddingFile, vaeStore, tokenizerFile,
     ]
     return required.filter { !FileManager.default.fileExists(atPath: path($0).path) }
@@ -86,8 +88,7 @@ enum MOSSPipeline {
     let graph = DynamicGraph()
     graph.withNoGrad {
       graph.openStore(
-        path(textStore).path, flags: .readOnly,
-        externalStore: ModelFiles.externalData(for: path(textStore)).path
+        path(textStore).path, flags: .readOnly, externalStore: path(textData).path
       ) { store in
         do {
           let inputs: [DynamicGraph.AnyTensor] = [
