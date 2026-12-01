@@ -75,13 +75,20 @@ enum MOSSPipeline {
   }
 
   /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU.
-  static func encode(prompt: String, log: (String) -> Void) throws -> Tensor<Float16> {
+  static func encode(prompt: String, warm: Bool = true, log: (String) -> Void) throws
+    -> Tensor<Float16>
+  {
     let ids = try tokenizer().mossPrompt(prompt)
     let embeddings = try Int8EmbeddingTable(url: path(embeddingFile)).lookup(ids)
-    return try encode(embeddings: embeddings, log: log)
+    return try encode(embeddings: embeddings, warm: warm, log: log)
   }
 
-  static func encode(embeddings: Tensor<Float16>, log: (String) -> Void) throws -> Tensor<Float16> {
+  static func encode(embeddings: Tensor<Float16>, warm: Bool = true, log: (String) -> Void) throws
+    -> Tensor<Float16>
+  {
+    let warmer = warm ? FileWarmer(path: path(textData).path) : nil
+    warmer?.start()
+    defer { warmer?.stop() }
     let length = embeddings.shape[0]
     var hidden: Tensor<Float16>?
     var failure: Error?
@@ -115,8 +122,11 @@ enum MOSSPipeline {
 
   /// Samples latents [pixels, 128] with the DiT (+ LoRA if present).
   static func sample(
-    context: Tensor<Float16>, request: Request, useLoRA: Bool, log: (String) -> Void
+    context: Tensor<Float16>, request: Request, useLoRA: Bool, warm: Bool = true,
+    log: (String) -> Void
   ) throws -> Tensor<Float16> {
+    let warmer = warm ? FileWarmer(path: path(ditStore + "-tensordata").path) : nil
+    defer { warmer?.stop() }
     let grid = MOSSConfig.grid(forPixels: request.size)
     let pixels = grid * grid
     let textLength = context.shape[0]
@@ -157,6 +167,8 @@ enum MOSSPipeline {
           }
           for step in 0..<(sigmas.count - 1) {
             let t0 = Date()
+            // Each step reads every block's weights again, front to back.
+            warmer?.start()
             let time = graph.variable(mossTimeSinusoid(sigmas[step] * 1_000).toGPU(0))
             let velocity = model(inputs: latents(), contextVariable, textRotary, rotary, time)[0]
               .as(of: Float16.self).rawValue.toCPU()
