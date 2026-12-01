@@ -96,7 +96,8 @@ def text(src, out, embedding_out):
 
     def norm(name, t, dims, fmt):
         # Qwen's RMSNorm multiplies by (1 + weight).
-        store.plain(f"__text__[t-{name}-0-0]", t + 1, dims, fmt=fmt, float32=True)
+        # fp16: inline fp32 rows are not loaded by s4nnc's on-demand read path.
+        store.plain(f"__text__[t-{name}-0-0]", t + 1, dims, fmt=fmt)
 
     for layer in range(TEXT_LAYERS):
         p = f"{LP}.layers.{layer}"
@@ -120,7 +121,7 @@ def text(src, out, embedding_out):
                 dense(f"{a}.{n}", weight(f"{a}.{n}"))
             conv = raw(a + ".conv1d.weight").reshape(8192, 1, 4, 1)
             store.plain(f"__text__[t-{a}.conv1d-0-0]", conv, (8192, 1, 4, 1))
-            store.plain(f"__text__[t-{a}.A_log-0-0]", raw(a + ".A_log").exp(), (32,), float32=True)
+            store.plain(f"__text__[t-{a}.A_log-0-0]", raw(a + ".A_log").exp(), (32,))
             store.plain(f"__text__[t-{a}.dt_bias-0-0]", raw(a + ".dt_bias"), (32,))
             store.plain(f"__text__[t-{a}.norm-0-0]", raw(a + ".norm.weight"), (1, 128),
                         fmt=C.FORMAT_NHWC)

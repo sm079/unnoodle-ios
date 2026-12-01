@@ -97,9 +97,9 @@ func Qwen35TextEncoder(length: Int) -> Model {
   /// RMS norm in fp32 times a gain (1 + weight, folded in by the converter).
   func norm(_ x: Model.IO, _ name: String, axis: Int, channels: Int) -> Model.IO {
     let shape: TensorShapeFormat = axis == 3 ? .NHWC(1, 1, 1, channels) : .WC(1, channels)
-    let gain = Parameter<Float>(.GPU(0), shape, name: name)
+    let gain = Parameter<Float16>(.GPU(0), shape, name: name)
     return (RMSNorm(epsilon: 1e-6, axis: [axis], elementwiseAffine: false)(x.to(.Float32))
-      .* gain()).to(.Float16)
+      .* gain().to(.Float32)).to(.Float16)
   }
   func silu(_ x: Model.IO) -> Model.IO { Swish()(x.to(.Float32)).to(.Float16) }
 
@@ -155,10 +155,10 @@ func Qwen35TextEncoder(length: Int) -> Model {
       // 16 key heads serve 32 value heads.
       let query = Functional.concat(axis: 2, qn, qn).reshaped([length, 32, 128])
       let key = Functional.concat(axis: 2, kn, kn).reshaped([length, 32, 128])
-      let decayRate = Parameter<Float>(.GPU(0), .C(32), name: a + ".A_log")  // stored as exp(A_log)
+      let decayRate = Parameter<Float16>(.GPU(0), .C(32), name: a + ".A_log")  // stored as exp(A_log)
       let dtBias = Parameter<Float16>(.GPU(0), .C(32), name: a + ".dt_bias")
       let decay =
-        (decayRate().reshaped([1, 32])
+        (decayRate().to(.Float32).reshaped([1, 32])
           .* (alphaIn(u).to(.Float32) + dtBias().to(.Float32).reshaped([1, 32])).softplus()) * -1
       let beta = betaIn(u).to(.Float32).sigmoid()
       let core = gatedDelta(

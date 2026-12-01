@@ -240,7 +240,7 @@ enum MOSSPipeline {
     let start = Date()
     let missing = missingFiles()
     guard missing.isEmpty else {
-      throw SafeTensorsFile.Failure.missing(missing.joined(separator: ", "))
+      throw PipelineError("model files not in the models folder yet: \(missing.joined(separator: ", "))")
     }
     log("prompt: \(request.prompt)")
     log("\(request.size)x\(request.size), \(request.steps) steps, seed \(request.seed)")
@@ -279,6 +279,11 @@ enum MOSSPipeline {
     CGImageDestinationFinalize(destination)
     return url
   }
+}
+
+struct PipelineError: Error, CustomStringConvertible {
+  let description: String
+  init(_ description: String) { self.description = description }
 }
 
 /// Deterministic standard normal samples (SplitMix64 + Box-Muller).
