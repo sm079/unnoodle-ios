@@ -95,10 +95,9 @@ enum SpeedCheck {
   /// Text encoder and 3 DiT steps at 1024x1024 for each way of streaming weights.
   static func streaming(log: @escaping (String) -> Void) throws {
     let prompt = "A red teapot on a wooden table beside a window, soft morning light."
-    let chosen = EngineSettings.streamMode
-    defer { EngineSettings.streamMode = chosen }
+    defer { EngineSettings.streamOverride = nil }
     for mode in [EngineSettings.StreamMode.prefetch, .pread] {
-      EngineSettings.streamMode = mode
+      EngineSettings.streamOverride = mode
       log("")
       log("== Weights streamed with \(mode)\(mode == .mmap ? ", read-ahead on" : "")")
       _ = streamStats()

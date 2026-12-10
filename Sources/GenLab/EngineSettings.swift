@@ -30,6 +30,16 @@ enum EngineSettings {
     didSet { ccv_nnc_mps_set_stream_mode(streamMode.rawValue) }
   }
 
+  /// Per stage, measured on iPhone 17 at 1024x1024: the DiT reads its weights in file
+  /// order, so prefetching cuts the wait per step from 3.1 s to under 1 s; the text
+  /// encoder does not, and prefetch made it slower (14.3 s against 10.0 s).
+  static let textStream = StreamMode.pread
+  static let ditStream = StreamMode.prefetch
+  /// Set by the speed check to time one mode for every stage.
+  static var streamOverride: StreamMode?
+
+  static func useStream(_ preferred: StreamMode) { streamMode = streamOverride ?? preferred }
+
   static let useNeuralEngineHybrid: Bool = {
     guard let device = MTLCreateSystemDefaultDevice() else { return false }
     return device.supportsFamily(.apple9) && !device.supportsFamily(.apple10)
