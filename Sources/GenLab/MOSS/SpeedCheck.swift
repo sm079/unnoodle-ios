@@ -1,9 +1,8 @@
 import Foundation
 import NNC
 
-/// Where generation time goes: storage read speed, then the text encoder and DiT steps
-/// for each way of streaming weights, with the time spent waiting on reads.
-/// `blockCompute` times DiT block options.
+/// Where generation time goes: storage read speed, DiT blocks for each weight format,
+/// then the text encoder and DiT steps for each way of streaming weights.
 enum SpeedCheck {
   /// Streaming totals since the last call, as one report line.
   static func streamStats() -> String {
@@ -17,28 +16,29 @@ enum SpeedCheck {
       Double(bytes) / 1e9, count, read, wrap)
   }
 
-  /// Times a steady forward pass of the first `layers` DiT blocks at 1024x1024 (q8p
-  /// weights in memory) for each set of block options, and compares each output with
-  /// the current options' output. Pass 1 compiles shaders; ms per block for each pass.
+  /// Times a steady forward pass of the first `layers` DiT blocks at 1024x1024 (weights
+  /// streamed) for each weight format in the models folder, and compares each output with
+  /// the q8p output. Pass 1 compiles shaders; ms per block for each pass.
   static func blockCompute(log: @escaping (String) -> Void) throws {
     let layers = 4
     let grid = MOSSConfig.grid(forPixels: 1024)
     let textLength = 32
     log("")
-    log("== DiT block options at 1024x1024, first \(layers) blocks, \(textLength) text tokens")
+    log("== DiT weight formats at 1024x1024, first \(layers) blocks, \(textLength) text tokens")
     log("ms per block (passes 1/2/3), relative error vs the first row")
-    let fp32 = MOSSOptions(fp16Gate: false, fp16QKNorm: false)
-    let variants: [MOSSOptions] = [fp32, MOSSOptions()]
+    let formats = [ModelFiles.DiTWeights.q8p, .i8x].filter(\.isPresent)
     var baseline: [Float]?
-    for options in variants {
+    for format in formats {
+      let options = MOSSOptions()
+      let storePath = ModelFiles.directory.appendingPathComponent(format.fileName)
       var line = ""
       var failure: Error?
       autoreleasepool {
         let graph = DynamicGraph()
         graph.withNoGrad {
           graph.openStore(
-            MOSSPipeline.path(MOSSPipeline.ditStore).path, flags: .readOnly,
-            externalStore: ModelFiles.externalData(for: MOSSPipeline.path(MOSSPipeline.ditStore)).path
+            storePath.path, flags: .readOnly,
+            externalStore: ModelFiles.externalData(for: storePath).path
           ) { store in
             do {
               let inputs = MOSSCheck.randomInputs(graph: graph, grid: grid, textLength: textLength)
@@ -46,7 +46,7 @@ enum SpeedCheck {
                 pixels: grid * grid, textLength: textLength, layers: layers, hiddenOutput: true,
                 options: options)
               model.compile(inputs: inputs.map { $0 as DynamicGraph_Any })
-              try store.read("dit", model: model, strict: true, codec: [.jit, .q8p, .externalData])
+              try store.read("dit", model: model, strict: true, codec: format.codec)
               var passes: [Double] = []
               var output: Tensor<Float16>?
               for _ in 1...3 {
@@ -78,7 +78,7 @@ enum SpeedCheck {
                 baseline = values
               }
               line =
-                "\(options): "
+                "\(format): "
                 + passes.map { String(format: "%.0f", $0 * 1000 / Double(layers)) }.joined(separator: " / ")
                 + " ms, \(error), thermal \(DeviceInfo.thermalState())"
             } catch {
@@ -87,7 +87,7 @@ enum SpeedCheck {
           }
         }
       }
-      if let failure { line = "\(options): FAILED \(failure)" }
+      if let failure { line = "\(format): FAILED \(failure)" }
       log(line)
     }
   }
@@ -136,6 +136,7 @@ enum SpeedCheck {
         log("pass \(pass): \(String(format: "%.2f", speed)) GB/s over \(bytes / 1_048_576) MB")
       }
 
+      try blockCompute(log: log)
       try streaming(log: log)
     } catch {
       log("FAILED: \(error)")

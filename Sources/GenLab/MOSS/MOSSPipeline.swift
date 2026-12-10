@@ -21,7 +21,7 @@ enum MOSSPipeline {
     let seconds: Double
   }
 
-  static let ditStore = "moss_image_sft_q8p.ckpt"
+  static var ditStore: String { ModelFiles.ditWeights.fileName }
   static let loraStore = "moss_image_4step_lora_f16.ckpt"
   // v2: norm gains in fp16. Large weights are unchanged and stay in the v1 data file.
   static let textStore = "qwen3.5_9b_q8p_v2.ckpt"
@@ -161,7 +161,7 @@ enum MOSSPipeline {
             graph.variable(mossTimeSinusoid(sigmas[0] * 1_000).toGPU(0)),
           ]
           model.compile(inputs: first)
-          try store.read("dit", model: model, strict: !useLoRA, codec: [.jit, .q8p, .externalOnDemand])
+          try store.read("dit", model: model, strict: !useLoRA, codec: ModelFiles.ditWeights.codec)
           if useLoRA {
             graph.openStore(path(loraStore).path, flags: .readOnly) { lora in
               lora.read("dit", model: model, codec: [.jit])

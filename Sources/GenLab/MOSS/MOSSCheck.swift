@@ -11,7 +11,8 @@ enum MOSSCheck {
     EngineSettings.apply()
     log(DeviceInfo.summary())
     log(EngineSettings.summary)
-    guard FileManager.default.fileExists(atPath: ModelFiles.mossStore.path) else {
+    log("DiT weights: \(ModelFiles.ditWeights)")
+    guard ModelFiles.ditWeights.isPresent else {
       log("No imported model. Import the MOSS safetensors file (it converts to q8p).")
       return
     }
@@ -20,7 +21,12 @@ enum MOSSCheck {
       return
     }
     do {
-      try parity(reference: reference, log: log)
+      // Parity for every weight format present, so their errors can be compared.
+      for weights in [ModelFiles.DiTWeights.q8p, .i8x].filter(\.isPresent) {
+        format = weights
+        try parity(reference: reference, log: log)
+      }
+      format = ModelFiles.ditWeights
       try speed(grid: 64, textLength: 256, log: log)
     } catch {
       log("FAILED: \(error)")
@@ -28,6 +34,9 @@ enum MOSSCheck {
     log("")
     log("Done.")
   }
+
+  /// The DiT weight format the check is running on.
+  private static var format = ModelFiles.ditWeights
 
   /// Model inputs in order: latents, context, text rotary, joint rotary, time.
   typealias Inputs = [DynamicGraph.Tensor<Float16>]
@@ -40,7 +49,7 @@ enum MOSSCheck {
     let (model, _) = MOSSDiT(
       pixels: pixels, textLength: textLength, layers: layers, hiddenOutput: hiddenOutput)
     model.compile(inputs: inputs.map { $0 as DynamicGraph_Any })
-    try store.read("dit", model: model, strict: true, codec: [.jit, .q8p, .externalOnDemand])
+    try store.read("dit", model: model, strict: true, codec: format.codec)
     return model
   }
 
@@ -52,9 +61,9 @@ enum MOSSCheck {
     graph: DynamicGraph, _ body: (DynamicGraph.Store) throws -> Void
   ) throws {
     var failure: Error?
+    let store = ModelFiles.directory.appendingPathComponent(format.fileName)
     graph.openStore(
-      ModelFiles.mossStore.path, flags: .readOnly,
-      externalStore: ModelFiles.externalData(for: ModelFiles.mossStore).path
+      store.path, flags: .readOnly, externalStore: ModelFiles.externalData(for: store).path
     ) { store in
       do { try body(store) } catch { failure = error }
     }
@@ -68,7 +77,7 @@ enum MOSSCheck {
     let truncated = Int(reference.metadata["truncated_layers"] ?? "2") ?? 2
     let pixels = grid * grid
     log("")
-    log("== Parity vs PC reference: \(grid * 16)px, \(textLength) text tokens, t=\(Int(timestep)), q8p")
+    log("== Parity vs PC reference: \(grid * 16)px, \(textLength) text tokens, t=\(Int(timestep)), \(format)")
     let graph = DynamicGraph()
     var failure: Error?
     graph.withNoGrad {
@@ -103,7 +112,7 @@ enum MOSSCheck {
 
   private static func speed(grid: Int, textLength: Int, log: @escaping (String) -> Void) throws {
     log("")
-    log("== Forward passes at \(grid * 16)x\(grid * 16), \(textLength) text tokens, q8p")
+    log("== Forward passes at \(grid * 16)x\(grid * 16), \(textLength) text tokens, \(format)")
     let graph = DynamicGraph()
     var failure: Error?
     graph.withNoGrad {
