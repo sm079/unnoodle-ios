@@ -62,9 +62,7 @@ enum MOSSCheck {
   ) throws {
     var failure: Error?
     let store = ModelFiles.directory.appendingPathComponent(format.fileName)
-    graph.openStore(
-      store.path, flags: .readOnly, externalStore: ModelFiles.externalData(for: store).path
-    ) { store in
+    graph.openStore(store.path, flags: .readOnly) { store in
       do { try body(store) } catch { failure = error }
     }
     if let failure { throw failure }

@@ -23,33 +23,28 @@ enum MOSSPipeline {
 
   static var ditStore: String { ModelFiles.ditWeights.fileName }
   static let loraStore = "moss_image_4step_lora_f16.ckpt"
-  // v2: norm gains in fp16. Large weights are unchanged and stay in the v1 data file.
-  static let textStore = "qwen3.5_9b_q8p_v2.ckpt"
-  static let textData = "qwen3.5_9b_q8p.ckpt-tensordata"
-  static let embeddingFile = "qwen3.5_9b_embed_i8.bin"
-  static let vaeStore = "flux2_vae_decoder_f16.ckpt"
-  static let encoderStore = "flux2_vae_encoder_f16.ckpt"
-  /// The 4-step LoRA and Moss-Image-Edit's LoRA, ranks stacked (tools/convert_pipeline.py lora).
-  static let editLoRAStore = "moss_image_edit_4step_lora_f16.ckpt"
-  /// The 4-step LoRA and MOSS AnyPaint's LoRA (rank 32), ranks stacked.
-  static let anyPaintLoRAStore = "moss_anypaint_4step_lora_f16.ckpt"
-  static let tokenizerFile = "qwen3.5_tokenizer.json"
+  /// Single file (tools/repack_models.py): weights, the "embedding" table and the "tokenizer".
+  static let textStore = "qwen3.5_9b_q8p.ckpt"
+  /// FLUX.2 VAE, encoder and decoder in one store.
+  static let vaeStore = "flux2_vae_f16.ckpt"
+  static let encoderStore = vaeStore
+  /// Moss-Image-Edit's LoRA; stacked on the 4-step LoRA at load.
+  static let editLoRAStore = "moss_image_edit_lora_f16.ckpt"
+  /// MOSS AnyPaint's LoRA (rank 32); stacked on the 4-step LoRA at load.
+  static let anyPaintLoRAStore = "moss_anypaint_lora_f16.ckpt"
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
 
   /// Model files the pipeline needs that are not in the models folder yet.
   static func missingFiles() -> [String] {
-    let required = [
-      ditStore, ditStore + "-tensordata", loraStore, textStore, textData,
-      embeddingFile, vaeStore, tokenizerFile,
-    ]
+    let required = [ditStore, loraStore, textStore, vaeStore]
     return required.filter { !FileManager.default.fileExists(atPath: path($0).path) }
   }
 
   private static var cachedTokenizer: BPETokenizer?
   static func tokenizer() throws -> BPETokenizer {
     if let cachedTokenizer { return cachedTokenizer }
-    let tokenizer = try BPETokenizer(url: path(tokenizerFile))
+    let tokenizer = try BPETokenizer(data: ModelArchive.data("tokenizer", in: path(textStore)))
     cachedTokenizer = tokenizer
     return tokenizer
   }
@@ -107,7 +102,7 @@ enum MOSSPipeline {
   {
     let t0 = Date()
     let ids = try tokenizer().mossPrompt(prompt)
-    let embeddings = try Int8EmbeddingTable(url: path(embeddingFile)).lookup(ids)
+    let embeddings = try Int8EmbeddingTable(blob: "embedding", in: path(textStore)).lookup(ids)
     log(String(format: "text stage: tokenize + embed %.2f s", Date().timeIntervalSince(t0)))
     return try encode(embeddings: embeddings, warm: warm, log: log)
   }
@@ -116,7 +111,7 @@ enum MOSSPipeline {
     -> Tensor<Float16>
   {
     EngineSettings.useStream(EngineSettings.textStream)
-    let warmer = warm ? FileWarmer(path: path(textData).path) : nil
+    let warmer = warm ? FileWarmer(path: path(textStore).path) : nil
     warmer?.start()
     defer { warmer?.stop() }
     let length = embeddings.shape[0]
@@ -125,9 +120,7 @@ enum MOSSPipeline {
     var stageLog = ""
     let graph = DynamicGraph()
     graph.withNoGrad {
-      graph.openStore(
-        path(textStore).path, flags: .readOnly, externalStore: path(textData).path
-      ) { store in
+      graph.openStore(path(textStore).path, flags: .readOnly) { store in
         do {
           let inputs = textInputs(graph: graph, embeddings: embeddings)
           var t = Date()
@@ -175,7 +168,7 @@ enum MOSSPipeline {
     let grid = MOSSConfig.grid(forPixels: request.size)
     return try sample(
       context: context, gridHeight: grid, gridWidth: grid, steps: request.steps,
-      seed: request.seed, lora: useLoRA ? (loraStore, .fourStep) : nil, reference: nil,
+      seed: request.seed, lora: useLoRA ? ([loraStore], .fourStep) : nil, reference: nil,
       warm: warm, log: log)
   }
 
@@ -198,12 +191,12 @@ enum MOSSPipeline {
   /// edit, a reference image whose per-block keys and values are computed first.
   static func sample(
     context: Tensor<Float16>, gridHeight: Int, gridWidth: Int, steps: Int, seed: UInt64,
-    lora: (store: String, ranks: MOSSLoRARanks)?, reference: Reference?, keep: Keep? = nil,
+    lora: (stores: [String], ranks: MOSSLoRARanks)?, reference: Reference?, keep: Keep? = nil,
     anyPaintLayout: Bool = false, warm: Bool = false,
     log: (String) -> Void
   ) throws -> Tensor<Float16> {
     EngineSettings.useStream(EngineSettings.ditStream)
-    let warmer = warm ? FileWarmer(path: path(ditStore + "-tensordata").path) : nil
+    let warmer = warm ? FileWarmer(path: path(ditStore).path) : nil
     defer { warmer?.stop() }
     let pixels = gridHeight * gridWidth
     let textLength = context.shape[0]
@@ -225,16 +218,11 @@ enum MOSSPipeline {
     var failure: Error?
     let graph = DynamicGraph()
     graph.withNoGrad {
-      graph.openStore(
-        path(ditStore).path, flags: .readOnly,
-        externalStore: ModelFiles.externalData(for: path(ditStore)).path
-      ) { store in
+      graph.openStore(path(ditStore).path, flags: .readOnly) { store in
         do {
           func loadLoRA(_ model: Model) {
             guard let lora else { return }
-            graph.openStore(path(lora.store).path, flags: .readOnly) { loraStore in
-              loraStore.read("dit", model: model, codec: [.jit])
-            }
+            loadLoRAs(model, graph: graph, files: lora.stores)
           }
           // The reference's keys and values for every block, computed once at t = 0.
           var referenceKV: [DynamicGraph.AnyTensor] = []
@@ -335,6 +323,58 @@ enum MOSSPipeline {
     out.withUnsafeMutableBytes { raw in
       let p = raw.bindMemory(to: Float16.self)
       for i in 0..<x.count { p[i] = Float16(x[i]) }
+    }
+    return out
+  }
+
+  /// Loads LoRA side paths from one or more LoRA files. With several, each side path is
+  /// the files' paths stacked: lora_down rows and lora_up columns concatenated, so the
+  /// LoRAs add up (the ranks in MOSSLoRARanks are the sums).
+  static func loadLoRAs(_ model: Model, graph: DynamicGraph, files: [String]) {
+    func withStores(_ index: Int, _ opened: [DynamicGraph.Store], _ body: ([DynamicGraph.Store]) -> Void) {
+      guard index < files.count else { return body(opened) }
+      graph.openStore(path(files[index]).path, flags: .readOnly) { store in
+        withStores(index + 1, opened + [store], body)
+      }
+    }
+    withStores(0, []) { stores in
+      guard stores.count > 1 else {
+        stores.first?.read("dit", model: model, codec: [.jit])
+        return
+      }
+      stores[0].read("dit", model: model, codec: [.jit]) { name, _, _, _ in
+        let down = name.contains(".lora_down")
+        guard down || name.contains(".lora_up") else { return .continue(name) }
+        let parts = stores.compactMap { $0.read(name, kind: .CPU) }.map { Tensor<Float16>(from: $0) }
+        guard parts.count == stores.count else { return .fail }
+        return .final(stackLoRA(parts, down: down))
+      }
+    }
+  }
+
+  /// lora_down [rank, in] parts stacked by rows, lora_up [out, rank] parts by columns.
+  static func stackLoRA(_ parts: [Tensor<Float16>], down: Bool) -> Tensor<Float16> {
+    let ranks = parts.map { down ? $0.shape[0] : $0.shape[1] }
+    let other = down ? parts[0].shape[1] : parts[0].shape[0]
+    let total = ranks.reduce(0, +)
+    var out = Tensor<Float16>(.CPU, .NC(down ? total : other, down ? other : total))
+    out.withUnsafeMutableBytes { outRaw in
+      let o = outRaw.bindMemory(to: Float16.self)
+      var column = 0
+      for (part, rank) in zip(parts, ranks) {
+        part.withUnsafeBytes { raw in
+          let p = raw.bindMemory(to: Float16.self)
+          if down {
+            // Rows follow each other.
+            for i in 0..<(rank * other) { o[column * other + i] = p[i] }
+          } else {
+            for row in 0..<other {
+              for r in 0..<rank { o[row * total + column + r] = p[row * rank + r] }
+            }
+          }
+        }
+        column += rank
+      }
     }
     return out
   }
@@ -481,7 +521,7 @@ enum MOSSPipeline {
     let latents = try autoreleasepool {
       try sample(
         context: context, gridHeight: output.height / 16, gridWidth: output.width / 16,
-        steps: steps, seed: seed, lora: (editLoRAStore, .edit), reference: encoded, keep: keep,
+        steps: steps, seed: seed, lora: ([loraStore, editLoRAStore], .edit), reference: encoded, keep: keep,
         log: log)
     }
     log(String(format: "sampling: %.1f s", Date().timeIntervalSince(t)))
@@ -600,7 +640,7 @@ enum MOSSPipeline {
     let latents = try autoreleasepool {
       try sample(
         context: context, gridHeight: gridHeight, gridWidth: gridWidth, steps: steps, seed: seed,
-        lora: (anyPaintLoRAStore, .anyPaint), reference: reference,
+        lora: ([loraStore, anyPaintLoRAStore], .anyPaint), reference: reference,
         keep: Keep(latents: Parity.floats(sourceLatents.latents), mask: mask), anyPaintLayout: true,
         log: log)
     }

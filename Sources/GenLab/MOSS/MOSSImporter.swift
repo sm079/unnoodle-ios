@@ -41,7 +41,6 @@ enum ModelFiles {
     var isPresent: Bool {
       let store = directory.appendingPathComponent(fileName)
       return FileManager.default.fileExists(atPath: store.path)
-        && FileManager.default.fileExists(atPath: externalData(for: store).path)
     }
   }
 

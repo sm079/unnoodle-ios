@@ -60,6 +60,19 @@ enum ModelSync {
         (try? fm.contentsOfDirectory(at: readable, includingPropertiesForKeys: keys)) ?? []
       let models = files.filter { isModelFile($0.lastPathComponent) }
       if models.isEmpty { log("No model files in the share folder.") }
+      // Mirror deletions: model files no longer in the share folder are removed here too,
+      // so clearing the share folder frees the phone. Only when the folder could be listed
+      // and still has model files, so an unreachable or empty folder never wipes the models.
+      if !models.isEmpty {
+        let wanted = Set(models.map(\.lastPathComponent))
+        let local = (try? fm.contentsOfDirectory(at: ModelFiles.directory, includingPropertiesForKeys: nil)) ?? []
+        for file in local where isModelFile(file.lastPathComponent) && !wanted.contains(file.lastPathComponent) {
+          let size = ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) / 1_048_576
+          if (try? fm.removeItem(at: file)) != nil {
+            log("removed \(file.lastPathComponent) (\(size) MB): no longer in the share folder")
+          }
+        }
+      }
       for file in models.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
         let target = ModelFiles.directory.appendingPathComponent(file.lastPathComponent)
         let source = try? file.resourceValues(forKeys: Set(keys))

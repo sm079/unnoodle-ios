@@ -36,10 +36,7 @@ enum SpeedCheck {
       autoreleasepool {
         let graph = DynamicGraph()
         graph.withNoGrad {
-          graph.openStore(
-            storePath.path, flags: .readOnly,
-            externalStore: ModelFiles.externalData(for: storePath).path
-          ) { store in
+          graph.openStore(storePath.path, flags: .readOnly) { store in
             do {
               let inputs = MOSSCheck.randomInputs(graph: graph, grid: grid, textLength: textLength)
               let (model, _) = MOSSDiT(
@@ -117,10 +114,7 @@ enum SpeedCheck {
       autoreleasepool {
         let graph = DynamicGraph()
         graph.withNoGrad {
-          graph.openStore(
-            MOSSPipeline.path(MOSSPipeline.textStore).path, flags: .readOnly,
-            externalStore: MOSSPipeline.path(MOSSPipeline.textData).path
-          ) { store in
+          graph.openStore(MOSSPipeline.path(MOSSPipeline.textStore).path, flags: .readOnly) { store in
             do {
               let inputs = MOSSPipeline.textInputs(graph: graph, embeddings: embeddings)
               let model = Qwen35TextEncoder(length: length, layers: layers)
@@ -209,7 +203,7 @@ enum SpeedCheck {
       log("Missing model files: \(missing.joined(separator: ", "))")
       return
     }
-    let ditData = MOSSPipeline.path(MOSSPipeline.ditStore + "-tensordata").path
+    let ditData = MOSSPipeline.path(MOSSPipeline.ditStore).path
     do {
       log("")
       log("== Storage read speed (DiT weights file, first 2 GB)")

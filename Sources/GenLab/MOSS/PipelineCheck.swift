@@ -34,7 +34,7 @@ enum PipelineCheck {
           "prompt \(i): \(ids.count) tokens, "
             + (ids == expected ? "tokens match" : "TOKENS DIFFER: \(ids) vs \(expected)"))
         let t0 = Date()
-        let embeddings = try Int8EmbeddingTable(url: MOSSPipeline.path(MOSSPipeline.embeddingFile))
+        let embeddings = try Int8EmbeddingTable(blob: "embedding", in: MOSSPipeline.path(MOSSPipeline.textStore))
           .lookup(expected)
         let hidden = try MOSSPipeline.encode(embeddings: embeddings) { _ in }
         log(

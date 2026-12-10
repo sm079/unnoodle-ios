@@ -7,32 +7,28 @@ import NNC
 /// Each stage loads its weights and releases them when done.
 enum AnimaPipeline {
   static let ditStore = "anima_turbo_v1.2_i8x.ckpt"
-  static let adapterStore = "anima_adapter_f16.ckpt"
-  static let adapterEmbedding = "anima_adapter_embed_i8.bin"
+  /// The LLM adapter lives in the DiT's file (graph "anima_adapter", blob "adapter_embedding").
+  static var adapterStore: String { ditStore }
   // q8p, not i8x: int8 matmuls round activations, and Qwen3's outlier channels suffer.
   static let textStore = "anima_qwen3_0.6b_q8p.ckpt"
-  static let textEmbedding = "anima_qwen3_embed_i8.bin"
-  static let vaeStore = "anima_vae_decoder_f16.ckpt"
-  static let qwenTokenizerFile = "anima_qwen_tokenizer.json"
-  static let t5TokenizerFile = "anima_t5_tokenizer.json"
+  /// The text encoder's file also holds the "embedding" table and both tokenizers
+  /// ("tokenizer" for Qwen3, "t5_tokenizer" for the adapter's T5 ids).
+  static let vaeStore = "anima_vae_f16.ckpt"
   static let referenceFile = "anima-reference.safetensors"
   static let streamed: DynamicGraph.Store.Codec = [.jit, .i8x, .externalOnDemand]
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
 
   static func missingFiles() -> [String] {
-    [
-      ditStore, ditStore + "-tensordata", adapterStore, adapterEmbedding, textStore,
-      textStore + "-tensordata", textEmbedding, vaeStore, qwenTokenizerFile, t5TokenizerFile,
-    ].filter { !FileManager.default.fileExists(atPath: path($0).path) }
+    [ditStore, textStore, vaeStore].filter { !FileManager.default.fileExists(atPath: path($0).path) }
   }
 
   private static var tokenizers: (BPETokenizer, UnigramTokenizer)?
   static func tokenize(_ prompt: String) throws -> (qwen: [Int32], t5: [Int32]) {
     if tokenizers == nil {
       tokenizers = (
-        try BPETokenizer(url: path(qwenTokenizerFile)),
-        try UnigramTokenizer(url: path(t5TokenizerFile))
+        try BPETokenizer(data: ModelArchive.data("tokenizer", in: path(textStore))),
+        try UnigramTokenizer(data: ModelArchive.data("t5_tokenizer", in: path(textStore)))
       )
     }
     let (qwen, t5) = tokenizers!
@@ -49,7 +45,7 @@ enum AnimaPipeline {
     let file = path(name).path
     graph.withNoGrad {
       let opened = graph.openStore(
-        file, flags: .readOnly, externalStore: external ? file + "-tensordata" : nil
+        file, flags: .readOnly
       ) { store in
         result = Result { try body(graph, store) }
       }
@@ -61,7 +57,7 @@ enum AnimaPipeline {
   /// Qwen3 hidden states [Lq, 1024] for the prompt's Qwen token ids.
   static func encodeText(_ ids: [Int32]) throws -> Tensor<Float16> {
     EngineSettings.useStream(EngineSettings.textStream)
-    let embeddings = try Int8EmbeddingTable(url: path(textEmbedding)).lookup(ids)
+    let embeddings = try Int8EmbeddingTable(blob: "embedding", in: path(textStore)).lookup(ids)
     return try withStore(textStore, external: true) { graph, store in
       let inputs: [DynamicGraph.AnyTensor] = [
         graph.variable(embeddings.toGPU(0)),
@@ -77,7 +73,7 @@ enum AnimaPipeline {
 
   /// DiT context [512, 1024]: the adapter's output for the T5 ids, zero padded.
   static func adapt(_ hidden: Tensor<Float16>, t5: [Int32]) throws -> Tensor<Float16> {
-    let tokens = try Int8EmbeddingTable(url: path(adapterEmbedding)).lookup(t5)
+    let tokens = try Int8EmbeddingTable(blob: "adapter_embedding", in: path(ditStore)).lookup(t5)
     let lt = t5.count
     let ls = hidden.shape[0]
     let out: Tensor<Float16> = try withStore(adapterStore, external: false) { graph, store in
