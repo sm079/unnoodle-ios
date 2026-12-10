@@ -24,7 +24,8 @@ enum EngineSettings {
     case mmap = 0
     /// Read each slice with pread: 1.5x faster for the text encoder on iPhone 17.
     case pread = 1
-    /// pread, plus reading the following bytes in the background during compute.
+    /// pread, served from a ring buffer a background thread fills by reading the file
+    /// front to back ahead of the requests (each byte read once).
     case prefetch = 2
 
     var description: String { ["mmap", "pread", "pread + prefetch"][Int(rawValue)] }

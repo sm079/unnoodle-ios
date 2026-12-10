@@ -164,7 +164,9 @@ enum SpeedCheck {
       var stages: [String] = []
       let t0 = Date()
       let context = try autoreleasepool {
-        try MOSSPipeline.encode(prompt: prompt) { if $0.hasPrefix("text stage") { stages.append($0) } }
+        try MOSSPipeline.encode(prompt: prompt, cached: false) {
+          if $0.hasPrefix("text stage") { stages.append($0) }
+        }
       }
       log(String(format: "text encoder %.1f s, ", Date().timeIntervalSince(t0)) + streamStats())
       for stage in stages { log("  \(stage)") }
@@ -216,7 +218,6 @@ enum SpeedCheck {
         log("pass \(pass): \(String(format: "%.2f", speed)) GB/s over \(bytes / 1_048_576) MB")
       }
 
-      try textCompute(log: log)
       try streaming(log: log)
     } catch {
       log("FAILED: \(error)")

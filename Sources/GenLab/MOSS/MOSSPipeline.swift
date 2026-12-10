@@ -74,8 +74,30 @@ enum MOSSPipeline {
     return snapped + [0]
   }
 
-  /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU.
-  static func encode(prompt: String, warm: Bool = false, log: (String) -> Void) throws
+  /// Recently encoded prompts, newest last: generating again with the same prompt and
+  /// a new seed skips the text encoder.
+  private static var encodedPrompts: [(prompt: String, hidden: Tensor<Float16>)] = []
+  static let encodedPromptLimit = 4
+
+  /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU. Reuses the
+  /// result for a prompt encoded recently unless `cached` is false.
+  static func encode(
+    prompt: String, warm: Bool = false, cached: Bool = true, log: (String) -> Void
+  ) throws -> Tensor<Float16> {
+    if cached, let index = encodedPrompts.firstIndex(where: { $0.prompt == prompt }) {
+      let entry = encodedPrompts.remove(at: index)
+      encodedPrompts.append(entry)
+      log("text: \(entry.hidden.shape[0]) tokens (same prompt as before, reused)")
+      return entry.hidden
+    }
+    let hidden = try encodeUncached(prompt: prompt, warm: warm, log: log)
+    encodedPrompts.removeAll { $0.prompt == prompt }
+    encodedPrompts.append((prompt, hidden))
+    if encodedPrompts.count > encodedPromptLimit { encodedPrompts.removeFirst() }
+    return hidden
+  }
+
+  private static func encodeUncached(prompt: String, warm: Bool, log: (String) -> Void) throws
     -> Tensor<Float16>
   {
     let t0 = Date()
