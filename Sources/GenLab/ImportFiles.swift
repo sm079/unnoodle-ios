@@ -18,16 +18,18 @@ enum ImportFiles {
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
   }
 
-  /// The app folder as the Files app shows it. Inside LiveContainer, Documents is
+  /// A path as the Files app shows it. Inside LiveContainer, Documents is
   /// LiveContainer/Data/Application/<id>/Documents rather than a GenLab folder.
   static func displayPath(_ url: URL) -> String {
     let parts = url.path.split(separator: "/").map(String.init)
-    // A host app's Documents appears in Files as On My iPhone › <host>. When the app
-    // runs inside LiveContainer, its own Documents is nested inside the host's.
+    // The outermost Documents appears in Files as On My iPhone › <app>. When the app
+    // runs inside LiveContainer, its own Documents is nested inside LiveContainer's.
     guard let first = parts.firstIndex(of: "Documents") else { return url.path }
+    let host =
+      ModelFiles.liveContainerHostDocuments(of: appFolder) == nil ? "GenLab" : "LiveContainer"
     let inside = parts[(first + 1)...]
-    if inside.isEmpty { return "On My iPhone › GenLab" }
-    return "On My iPhone › LiveContainer › " + inside.joined(separator: " › ")
+    if inside.isEmpty { return "On My iPhone › \(host)" }
+    return "On My iPhone › \(host) › " + inside.joined(separator: " › ")
   }
 
   /// Imports every .safetensors file in the app folder, reference first.
