@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 /// Diagnostic suites the app can run; each produces a saved, exportable report.
 enum Suite: String, CaseIterable, Identifiable {
+  case speed = "Speed check"
   case pipeline = "Pipeline check"
   case moss = "MOSS check"
   case quant = "Quant bench"
@@ -12,6 +13,7 @@ enum Suite: String, CaseIterable, Identifiable {
   var id: String { rawValue }
   var reportKind: String {
     switch self {
+    case .speed: return "speed"
     case .pipeline: return "pipeline"
     case .moss: return "moss"
     case .quant: return "quant"
@@ -21,6 +23,7 @@ enum Suite: String, CaseIterable, Identifiable {
 
   func run(log: @escaping (String) -> Void) {
     switch self {
+    case .speed: SpeedCheck.run(log: log)
     case .pipeline: PipelineCheck.run(log: log)
     case .moss: MOSSCheck.run(log: log)
     case .quant: QuantBenchmark.run(log: log)

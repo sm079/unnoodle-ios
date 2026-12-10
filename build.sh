@@ -11,7 +11,7 @@ APP=GenLab
 WHAT="${1:-build}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
 WORK="${GENLAB_BUILD_DIR:-$HOME/build/$APP}"
-SHARE="${GENLAB_SHARE_DIR:-/mnt/e/Repos/pc-iphone-transfer/share}"
+SHARE="${GENLAB_SHARE_DIR:-/mnt/e/Files/Ferry/apps/GenLab/builds}"
 
 mkdir -p "$WORK"
 rsync -a --delete \
