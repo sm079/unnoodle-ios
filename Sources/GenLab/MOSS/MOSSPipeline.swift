@@ -228,9 +228,14 @@ enum MOSSPipeline {
               ]
               let model = MOSSReferenceKV(tokens: tokens, lora: lora?.ranks)
               model.compile(inputs: inputs)
+              log("reference: compiled, footprint \(DeviceInfo.footprintMB()) MB")
               try store.read("dit", model: model, strict: lora == nil, codec: ModelFiles.ditWeights.codec)
+              log("reference: DiT weights mapped, footprint \(DeviceInfo.footprintMB()) MB")
               loadLoRA(model)
-              return model(inputs: inputs[0], Array(inputs.dropFirst()))
+              log("reference: LoRA loaded, footprint \(DeviceInfo.footprintMB()) MB")
+              let kv = model(inputs: inputs[0], Array(inputs.dropFirst()))
+              log("reference: keys and values computed, footprint \(DeviceInfo.footprintMB()) MB")
+              return kv
             }
             log(String(format: "reference: %d tokens, %.1f s", reference.gridHeight * reference.gridWidth, Date().timeIntervalSince(t0)))
           }
@@ -261,6 +266,7 @@ enum MOSSPipeline {
           model.compile(inputs: inputs(sigmas[0]))
           try store.read("dit", model: model, strict: lora == nil, codec: ModelFiles.ditWeights.codec)
           loadLoRA(model)
+          if reference != nil { log("sampling: model ready, footprint \(DeviceInfo.footprintMB()) MB") }
           for step in 0..<(sigmas.count - 1) {
             let t0 = Date()
             // Each step reads every block's weights again, front to back.
