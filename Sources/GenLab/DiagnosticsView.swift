@@ -8,6 +8,7 @@ enum Suite: String, CaseIterable, Identifiable {
   case pipeline = "Pipeline check"
   case moss = "MOSS check"
   case formats = "Format compare"
+  case anima = "Anima check"
   case quant = "Quant bench"
   case engine = "Engine bench"
 
@@ -18,6 +19,7 @@ enum Suite: String, CaseIterable, Identifiable {
     case .pipeline: return "pipeline"
     case .moss: return "moss"
     case .formats: return "formats"
+    case .anima: return "anima"
     case .quant: return "quant"
     case .engine: return "bench"
     }
@@ -29,6 +31,7 @@ enum Suite: String, CaseIterable, Identifiable {
     case .pipeline: PipelineCheck.run(log: log)
     case .moss: MOSSCheck.run(log: log)
     case .formats: FormatCompare.run(log: log)
+    case .anima: AnimaCheck.run(log: log)
     case .quant: QuantBenchmark.run(log: log)
     case .engine: Benchmark.run(log: log)
     }

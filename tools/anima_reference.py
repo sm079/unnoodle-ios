@@ -279,9 +279,9 @@ def main(anima_dir, vae_path, out):
     vae_latent = (latent * 0.5) * std + mean  # any plausible raw latent exercises every layer
     image = vae_decode(Wv, vae_latent)
     tensors = {
-        "qwen_ids": torch.tensor(qids, dtype=torch.int32),
+        "qwen_ids": torch.tensor(qids, dtype=torch.float32),  # float: the app reads float tensors
         "te_hidden": te_hidden,
-        "t5_ids": torch.tensor(tids, dtype=torch.int32),
+        "t5_ids": torch.tensor(tids, dtype=torch.float32),
         "ctx": ctx,
         "dit_latent": latent * sigma,
         "dit_sigma": torch.tensor([sigma]),

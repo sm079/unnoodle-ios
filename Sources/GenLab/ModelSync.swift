@@ -10,7 +10,7 @@ enum ModelSync {
   static func isModelFile(_ name: String) -> Bool {
     name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata") || name.hasSuffix(".bin")
       || (name.hasSuffix(".json") && name.contains("tokenizer"))
-      || (name.hasPrefix("moss-") && name.hasSuffix("reference.safetensors"))
+      || name.hasSuffix("-reference.safetensors")
   }
 
   private static var bookmarkFile: URL {
