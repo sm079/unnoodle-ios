@@ -8,6 +8,10 @@ func ccv_nnc_mps_stream_stats(
   _ bytes: UnsafeMutablePointer<UInt64>, _ count: UnsafeMutablePointer<UInt64>, _ reset: Int32)
 @_silgen_name("ccv_nnc_mps_set_stream_mode")
 func ccv_nnc_mps_set_stream_mode(_ mode: Int32)
+@_silgen_name("ccv_nnc_mps_stream_trace")
+func ccv_nnc_mps_stream_trace(
+  _ offsets: UnsafeMutablePointer<UInt64>, _ sizes: UnsafeMutablePointer<UInt64>, _ capacity: Int32
+) -> Int32
 
 /// Engine flags, following what Draw Things ships: the Neural Engine + GPU hybrid
 /// matmul is used only on Apple9 GPUs (A17 Pro / M3 / M4). On Apple10 (A19 / M5),
@@ -20,7 +24,8 @@ enum EngineSettings {
     case mmap = 0
     /// Read each slice with pread: 1.5x faster for the text encoder on iPhone 17.
     case pread = 1
-    /// pread, plus reading the following bytes in the background during compute.
+    /// pread, served from a ring buffer a background thread fills by reading the file
+    /// front to back ahead of the requests (each byte read once).
     case prefetch = 2
 
     var description: String { ["mmap", "pread", "pread + prefetch"][Int(rawValue)] }

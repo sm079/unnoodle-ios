@@ -83,7 +83,8 @@ private func gatedDelta(
 /// Inputs: embeddings [length, 4096] fp16, rotary [1, length, 1, 256] fp16,
 /// zero state [32, 128, 128] fp32, conv padding [1, 3, 1, 8192] fp16,
 /// lower-triangle masks [7, 32, 64, 64] fp32. Output: hidden [length, 4096] fp16.
-func Qwen35TextEncoder(length: Int) -> Model {
+/// `layers` below 32 builds only the first layers (for timing).
+func Qwen35TextEncoder(length: Int, layers: Int = Qwen35Config.layers) -> Model {
   let embeddings = Input()
   let rotary = Input()
   let zeroState = Input()
@@ -104,7 +105,7 @@ func Qwen35TextEncoder(length: Int) -> Model {
   func silu(_ x: Model.IO) -> Model.IO { Swish()(x.to(.Float32)).to(.Float16) }
 
   var x: Model.IO = embeddings
-  for layer in 0..<Qwen35Config.layers {
+  for layer in 0..<layers {
     let p = "\(lp).layers.\(layer)"
     let u = norm(x, p + ".input_layernorm", axis: 1, channels: 4_096)
     let attention: Model.IO

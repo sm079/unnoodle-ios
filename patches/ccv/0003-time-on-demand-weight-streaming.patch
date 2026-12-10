@@ -1,8 +1,8 @@
 diff --git a/lib/nnc/ccv_nnc.h b/lib/nnc/ccv_nnc.h
-index 1c6dcacd..4a68ef59 100644
+index 1c6dcacd..805692ec 100644
 --- a/lib/nnc/ccv_nnc.h
 +++ b/lib/nnc/ccv_nnc.h
-@@ -67,6 +67,18 @@ void ccv_nnc_disable_flag(uint64_t flag);
+@@ -67,6 +67,23 @@ void ccv_nnc_disable_flag(uint64_t flag);
   * Get system-wide specific flag to check.
   */
  uint64_t ccv_nnc_flags(void);
@@ -18,14 +18,19 @@ index 1c6dcacd..4a68ef59 100644
 + * bytes after each slice on a background thread so the next weight is ready.
 + */
 +void ccv_nnc_mps_set_stream_mode(const int mode);
++/**
++ * The file offsets and sizes of on-demand weights in the order they were brought in
++ * since the last call (Metal only; up to 4096 entries). Returns how many were copied.
++ */
++int ccv_nnc_mps_stream_trace(uint64_t* const offsets, uint64_t* const sizes, const int capacity);
  
  /** @} */
  
 diff --git a/lib/nnc/mps/ccv_nnc_mps.m b/lib/nnc/mps/ccv_nnc_mps.m
-index 51988949..97839b1d 100644
+index 51988949..82635a3f 100644
 --- a/lib/nnc/mps/ccv_nnc_mps.m
 +++ b/lib/nnc/mps/ccv_nnc_mps.m
-@@ -17,6 +17,37 @@
+@@ -17,6 +17,66 @@
  #import <sys/utsname.h>
  #import <sys/mman.h>
  #import <mach/vm_page_size.h>
@@ -56,6 +61,35 @@ index 51988949..97839b1d 100644
 +	*count = reset ? atomic_exchange(&_ccv_nnc_mps_stream_count, 0) : atomic_load(&_ccv_nnc_mps_stream_count);
 +}
 +
++#define CCV_NNC_MPS_STREAM_TRACE_CAPACITY 4096
++static os_unfair_lock _ccv_nnc_mps_stream_trace_lock = OS_UNFAIR_LOCK_INIT;
++static uint64_t _ccv_nnc_mps_stream_trace_offsets[CCV_NNC_MPS_STREAM_TRACE_CAPACITY];
++static uint64_t _ccv_nnc_mps_stream_trace_sizes[CCV_NNC_MPS_STREAM_TRACE_CAPACITY];
++static int _ccv_nnc_mps_stream_trace_count = 0;
++
++static void _ccv_nnc_mps_stream_trace_add(const uint64_t offset, const uint64_t size)
++{
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_trace_lock);
++	if (_ccv_nnc_mps_stream_trace_count < CCV_NNC_MPS_STREAM_TRACE_CAPACITY)
++	{
++		_ccv_nnc_mps_stream_trace_offsets[_ccv_nnc_mps_stream_trace_count] = offset;
++		_ccv_nnc_mps_stream_trace_sizes[_ccv_nnc_mps_stream_trace_count] = size;
++		++_ccv_nnc_mps_stream_trace_count;
++	}
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_trace_lock);
++}
++
++int ccv_nnc_mps_stream_trace(uint64_t* const offsets, uint64_t* const sizes, const int capacity)
++{
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_trace_lock);
++	const int count = ccv_min(capacity, _ccv_nnc_mps_stream_trace_count);
++	memcpy(offsets, _ccv_nnc_mps_stream_trace_offsets, sizeof(uint64_t) * count);
++	memcpy(sizes, _ccv_nnc_mps_stream_trace_sizes, sizeof(uint64_t) * count);
++	_ccv_nnc_mps_stream_trace_count = 0;
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_trace_lock);
++	return count;
++}
++
 +void ccv_nnc_mps_set_stream_mode(const int mode)
 +{
 +	atomic_store(&_ccv_nnc_mps_stream_mode, mode);
@@ -63,7 +97,7 @@ index 51988949..97839b1d 100644
  
  id<MTLDevice> ccv_nnc_default_device(void)
  {
-@@ -655,20 +686,170 @@ int mpunpinmemory(void* const ptr)
+@@ -655,20 +715,246 @@ int mpunpinmemory(void* const ptr)
  	return status;
  }
  
@@ -103,17 +137,15 @@ index 51988949..97839b1d 100644
 +	[old_path release];
 +}
 +
-+// Read-ahead for stream mode 2: after each slice, the next window of the file is read
-+// into a staging buffer on a serial queue. Weights are stored in the order they are
-+// used, so the next request is usually inside that window.
++// Read-ahead for stream mode 2: a background thread reads the weights file front to
++// back into a ring buffer, ahead of the requests, reading each byte once. Weights are
++// stored in about the order they are used, so a request is usually already in the ring
++// or being read; anything else (a jump back or far ahead) is read directly and the
++// reader restarts after it.
 +#include <pthread.h>
-+#define CCV_NNC_MPS_PREFETCH_WINDOW ((size_t)96 * 1024 * 1024)
-+static dispatch_queue_t _ccv_nnc_mps_prefetch_queue = 0;
-+static dispatch_group_t _ccv_nnc_mps_prefetch_group = 0;
-+static unsigned char* _ccv_nnc_mps_prefetch_buffer = 0;
-+static char* _ccv_nnc_mps_prefetch_path = 0;
-+static off_t _ccv_nnc_mps_prefetch_offset = 0;
-+static size_t _ccv_nnc_mps_prefetch_length = 0; // Bytes actually read, valid once the group is done.
++#include <sys/qos.h>
++#define CCV_NNC_MPS_RING_SIZE ((size_t)192 * 1024 * 1024)
++#define CCV_NNC_MPS_RING_CHUNK ((size_t)4 * 1024 * 1024)
 +
 +static void _ccv_nnc_mps_pread_all(const int fd, unsigned char* const dest, const size_t size, const off_t offset, size_t* const done)
 +{
@@ -127,60 +159,137 @@ index 51988949..97839b1d 100644
 +	}
 +}
 +
-+// Fills dest with [offset, offset + size) of path, using the read-ahead window where it
-+// covers the range, then starts reading the window after it. The queue only ever runs
-+// one read, and callers are serialized by the mutex.
-+static pthread_mutex_t _ccv_nnc_mps_prefetch_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_mutex_t _ccv_nnc_mps_ring_mutex = PTHREAD_MUTEX_INITIALIZER;
++static pthread_cond_t _ccv_nnc_mps_ring_cond = PTHREAD_COND_INITIALIZER;
++static unsigned char* _ccv_nnc_mps_ring = 0;
++static char* _ccv_nnc_mps_ring_path = 0;
++static int _ccv_nnc_mps_ring_fd = -1;
++static off_t _ccv_nnc_mps_ring_base = 0; // File offset of the oldest byte kept.
++static off_t _ccv_nnc_mps_ring_head = 0; // File offset of the next byte to read.
++static int _ccv_nnc_mps_ring_eof = 0;
++static uint64_t _ccv_nnc_mps_ring_generation = 0; // Bumped on every restart.
++static int _ccv_nnc_mps_ring_reading = 0; // The reader is in a pread outside the lock.
 +
-+static void _ccv_nnc_mps_prefetched_read_locked(const char* const path, unsigned char* const dest, const size_t size, const off_t offset);
-+
-+static void _ccv_nnc_mps_prefetched_read(const char* const path, unsigned char* const dest, const size_t size, const off_t offset)
++static void* _ccv_nnc_mps_ring_reader(void* const arg)
 +{
-+	pthread_mutex_lock(&_ccv_nnc_mps_prefetch_mutex);
-+	_ccv_nnc_mps_prefetched_read_locked(path, dest, size, offset);
-+	pthread_mutex_unlock(&_ccv_nnc_mps_prefetch_mutex);
++	pthread_mutex_lock(&_ccv_nnc_mps_ring_mutex);
++	for (;;)
++	{
++		while (_ccv_nnc_mps_ring_fd < 0 || _ccv_nnc_mps_ring_eof ||
++			(size_t)(_ccv_nnc_mps_ring_head - _ccv_nnc_mps_ring_base) + CCV_NNC_MPS_RING_CHUNK > CCV_NNC_MPS_RING_SIZE)
++			pthread_cond_wait(&_ccv_nnc_mps_ring_cond, &_ccv_nnc_mps_ring_mutex);
++		const int fd = _ccv_nnc_mps_ring_fd;
++		const off_t head = _ccv_nnc_mps_ring_head;
++		const uint64_t generation = _ccv_nnc_mps_ring_generation;
++		const size_t at = (size_t)head % CCV_NNC_MPS_RING_SIZE;
++		const size_t length = ccv_min(CCV_NNC_MPS_RING_CHUNK, CCV_NNC_MPS_RING_SIZE - at);
++		_ccv_nnc_mps_ring_reading = 1;
++		pthread_mutex_unlock(&_ccv_nnc_mps_ring_mutex);
++		const ssize_t n = pread(fd, _ccv_nnc_mps_ring + at, length, head);
++		pthread_mutex_lock(&_ccv_nnc_mps_ring_mutex);
++		_ccv_nnc_mps_ring_reading = 0;
++		if (generation == _ccv_nnc_mps_ring_generation)
++		{
++			if (n <= 0)
++				_ccv_nnc_mps_ring_eof = 1;
++			else
++				_ccv_nnc_mps_ring_head += n;
++		}
++		pthread_cond_broadcast(&_ccv_nnc_mps_ring_cond);
++	}
++	pthread_mutex_unlock(&_ccv_nnc_mps_ring_mutex);
++	return 0;
 +}
 +
-+static void _ccv_nnc_mps_prefetched_read_locked(const char* const path, unsigned char* const dest, const size_t size, const off_t offset)
++// Restarts the reader at `offset` of `path`. Called with the mutex held; waits for a
++// read in progress so it cannot land in the ring after the restart.
++static void _ccv_nnc_mps_ring_restart_locked(const char* const path, const off_t offset)
 +{
-+	static dispatch_once_t once;
-+	dispatch_once(&once, ^{
-+		_ccv_nnc_mps_prefetch_queue = dispatch_queue_create("ccv.nnc.mps.prefetch", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-+		_ccv_nnc_mps_prefetch_group = dispatch_group_create();
-+		_ccv_nnc_mps_prefetch_buffer = (unsigned char*)malloc(CCV_NNC_MPS_PREFETCH_WINDOW);
-+	});
-+	dispatch_group_wait(_ccv_nnc_mps_prefetch_group, DISPATCH_TIME_FOREVER);
-+	size_t copied = 0;
-+	if (_ccv_nnc_mps_prefetch_path && strcmp(_ccv_nnc_mps_prefetch_path, path) == 0 &&
-+		offset >= _ccv_nnc_mps_prefetch_offset && offset < _ccv_nnc_mps_prefetch_offset + (off_t)_ccv_nnc_mps_prefetch_length)
++	while (_ccv_nnc_mps_ring_reading)
++		pthread_cond_wait(&_ccv_nnc_mps_ring_cond, &_ccv_nnc_mps_ring_mutex);
++	if (!_ccv_nnc_mps_ring_path || strcmp(_ccv_nnc_mps_ring_path, path) != 0)
 +	{
-+		const size_t start = (size_t)(offset - _ccv_nnc_mps_prefetch_offset);
-+		copied = ccv_min(size, _ccv_nnc_mps_prefetch_length - start);
-+		memcpy(dest, _ccv_nnc_mps_prefetch_buffer + start, copied);
++		if (_ccv_nnc_mps_ring_fd >= 0)
++			close(_ccv_nnc_mps_ring_fd);
++		free(_ccv_nnc_mps_ring_path);
++		_ccv_nnc_mps_ring_path = strdup(path);
++		_ccv_nnc_mps_ring_fd = open(path, O_RDONLY, 0);
 +	}
-+	const int fd = open(path, O_RDONLY, 0);
-+	if (fd < 0)
++	++_ccv_nnc_mps_ring_generation;
++	_ccv_nnc_mps_ring_base = offset;
++	_ccv_nnc_mps_ring_head = offset;
++	_ccv_nnc_mps_ring_eof = 0;
++	pthread_cond_broadcast(&_ccv_nnc_mps_ring_cond);
++}
++
++// Fills dest with [offset, offset + size) of path from the ring, or directly when the
++// range is not ahead of the ring's oldest byte or does not fit in it.
++static void _ccv_nnc_mps_prefetched_read(const char* const path, unsigned char* const dest, const size_t size, const off_t offset)
++{
++	pthread_mutex_lock(&_ccv_nnc_mps_ring_mutex);
++	if (!_ccv_nnc_mps_ring)
++	{
++		_ccv_nnc_mps_ring = (unsigned char*)malloc(CCV_NNC_MPS_RING_SIZE);
++		pthread_t thread;
++		pthread_attr_t attr;
++		pthread_attr_init(&attr);
++		pthread_attr_set_qos_class_np(&attr, QOS_CLASS_USER_INITIATED, 0);
++		pthread_create(&thread, &attr, _ccv_nnc_mps_ring_reader, 0);
++		pthread_attr_destroy(&attr);
++		pthread_detach(thread);
++	}
++	const int same_file = _ccv_nnc_mps_ring_path && strcmp(_ccv_nnc_mps_ring_path, path) == 0;
++	// The ring holds at most RING_SIZE bytes from base, and the reader stops a chunk short.
++	const int fits = size + CCV_NNC_MPS_RING_CHUNK <= CCV_NNC_MPS_RING_SIZE;
++	const int ahead = same_file && offset >= _ccv_nnc_mps_ring_base;
++	if (fits && ahead && offset > _ccv_nnc_mps_ring_head)
++		// Skips a gap the reader has not reached: restart it at the request.
++		_ccv_nnc_mps_ring_restart_locked(path, offset);
++	if (!(fits && ahead))
++	{
++		pthread_mutex_unlock(&_ccv_nnc_mps_ring_mutex);
++		const int fd = open(path, O_RDONLY, 0);
++		if (fd >= 0)
++		{
++			size_t done = 0;
++			_ccv_nnc_mps_pread_all(fd, dest, size, offset, &done);
++			close(fd);
++		}
++		pthread_mutex_lock(&_ccv_nnc_mps_ring_mutex);
++		_ccv_nnc_mps_ring_restart_locked(path, offset + (off_t)size);
++		pthread_mutex_unlock(&_ccv_nnc_mps_ring_mutex);
 +		return;
++	}
++	// Free the bytes before this request, so the reader can run further ahead.
++	_ccv_nnc_mps_ring_base = offset;
++	pthread_cond_broadcast(&_ccv_nnc_mps_ring_cond);
++	while (_ccv_nnc_mps_ring_head < offset + (off_t)size && !_ccv_nnc_mps_ring_eof)
++		pthread_cond_wait(&_ccv_nnc_mps_ring_cond, &_ccv_nnc_mps_ring_mutex);
++	const size_t available = _ccv_nnc_mps_ring_head > offset ? ccv_min(size, (size_t)(_ccv_nnc_mps_ring_head - offset)) : 0;
++	// Copy out under the lock: the reader only writes past the head, and the bytes
++	// [offset, head) cannot be overwritten while base stays at offset.
++	size_t copied = 0;
++	while (copied < available)
++	{
++		const size_t at = (size_t)(offset + copied) % CCV_NNC_MPS_RING_SIZE;
++		const size_t length = ccv_min(available - copied, CCV_NNC_MPS_RING_SIZE - at);
++		memcpy(dest + copied, _ccv_nnc_mps_ring + at, length);
++		copied += length;
++	}
++	// Past this request the bytes are no longer needed.
++	_ccv_nnc_mps_ring_base = offset + (off_t)available;
++	pthread_cond_broadcast(&_ccv_nnc_mps_ring_cond);
++	pthread_mutex_unlock(&_ccv_nnc_mps_ring_mutex);
 +	if (copied < size)
 +	{
-+		size_t done = 0;
-+		_ccv_nnc_mps_pread_all(fd, dest + copied, size - copied, offset + copied, &done);
++		const int fd = open(path, O_RDONLY, 0);
++		if (fd >= 0)
++		{
++			size_t done = 0;
++			_ccv_nnc_mps_pread_all(fd, dest + copied, size - copied, offset + copied, &done);
++			close(fd);
++		}
 +	}
-+	// Start reading the window after this slice.
-+	if (!_ccv_nnc_mps_prefetch_path || strcmp(_ccv_nnc_mps_prefetch_path, path) != 0)
-+	{
-+		free(_ccv_nnc_mps_prefetch_path);
-+		_ccv_nnc_mps_prefetch_path = strdup(path);
-+	}
-+	const off_t next = offset + (off_t)size;
-+	_ccv_nnc_mps_prefetch_offset = next;
-+	_ccv_nnc_mps_prefetch_length = 0;
-+	dispatch_group_async(_ccv_nnc_mps_prefetch_group, _ccv_nnc_mps_prefetch_queue, ^{
-+		size_t done = 0;
-+		_ccv_nnc_mps_pread_all(fd, _ccv_nnc_mps_prefetch_buffer, CCV_NNC_MPS_PREFETCH_WINDOW, next, &done);
-+		close(fd);
-+		_ccv_nnc_mps_prefetch_length = done;
-+	});
 +}
 +
  id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
@@ -198,6 +307,7 @@ index 51988949..97839b1d 100644
  		off_t offset = (off_t)fileBackedBuffer.offset;
 +		atomic_fetch_add(&_ccv_nnc_mps_stream_bytes, size);
 +		atomic_fetch_add(&_ccv_nnc_mps_stream_count, 1);
++		_ccv_nnc_mps_stream_trace_add((uint64_t)offset, (uint64_t)size);
 +		if (atomic_load(&_ccv_nnc_mps_stream_mode) >= 1)
 +		{
 +			// Read the slice with large sequential reads instead of page faults.
@@ -234,7 +344,7 @@ index 51988949..97839b1d 100644
  		if (ccv_nnc_flags() & CCV_NNC_DISABLE_MMAP_MTL_BUFFER)
  		{
  #ifdef __x86_64__
-@@ -681,6 +862,8 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+@@ -681,6 +967,8 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
  			obj = [[ccv_nnc_default_device() newBufferWithBytesNoCopy:bufptr length:size options:MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared deallocator:^(void *ptr, NSUInteger len) {
  				munmap(ptr, len);
  			}] autorelease];

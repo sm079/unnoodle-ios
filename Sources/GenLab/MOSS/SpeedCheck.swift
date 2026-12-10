@@ -92,6 +92,65 @@ enum SpeedCheck {
     }
   }
 
+  /// Times a forward pass of the text encoder's first `layers` layers (26 tokens) with
+  /// weights in memory as fp16 or q8p, and streamed, to separate compute from reads.
+  static func textCompute(log: @escaping (String) -> Void) throws {
+    let layers = 4
+    let length = 26
+    log("")
+    log("== Text encoder, first \(layers) layers (3 linear-attention, 1 full), \(length) tokens")
+    log("ms per pass (1/2/3)")
+    let variants: [(String, DynamicGraph.Store.Codec)] = [
+      ("q8p streamed", [.jit, .q8p, .externalOnDemand]),
+      ("q8p in memory", [.jit, .q8p, .externalData]),
+      ("fp16 in memory", [.q8p, .externalData]),
+    ]
+    EngineSettings.useStream(EngineSettings.textStream)
+    var embeddings = Tensor<Float16>(.CPU, .WC(length, Qwen35Config.width))
+    var rng = SplitMix64(seed: 3)
+    embeddings.withUnsafeMutableBytes { raw in
+      let p = raw.bindMemory(to: Float16.self)
+      for i in 0..<p.count { p[i] = Float16(Float.random(in: -0.05...0.05, using: &rng)) }
+    }
+    for (label, codec) in variants {
+      var line = ""
+      autoreleasepool {
+        let graph = DynamicGraph()
+        graph.withNoGrad {
+          graph.openStore(
+            MOSSPipeline.path(MOSSPipeline.textStore).path, flags: .readOnly,
+            externalStore: MOSSPipeline.path(MOSSPipeline.textData).path
+          ) { store in
+            do {
+              let inputs = MOSSPipeline.textInputs(graph: graph, embeddings: embeddings)
+              let model = Qwen35TextEncoder(length: length, layers: layers)
+              model.compile(inputs: inputs)
+              let t0 = Date()
+              try store.read("text", model: model, strict: true, codec: codec)
+              let load = Date().timeIntervalSince(t0)
+              _ = streamStats()
+              var passes: [Double] = []
+              for _ in 1...3 {
+                let start = Date()
+                _ = model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self)
+                  .rawValue.toCPU()
+                passes.append(Date().timeIntervalSince(start))
+              }
+              line =
+                "\(label.padding(toLength: 15, withPad: " ", startingAt: 0)) "
+                + passes.map { String(format: "%.0f", $0 * 1000) }.joined(separator: " / ")
+                + String(format: " ms (load %.1f s), 3 passes ", load) + streamStats()
+                + ", footprint \(DeviceInfo.footprintMB()) MB"
+            } catch {
+              line = "\(label): FAILED \(error)"
+            }
+          }
+        }
+      }
+      log(line)
+    }
+  }
+
   /// Text encoder and 3 DiT steps at 1024x1024 for each way of streaming weights.
   static func streaming(log: @escaping (String) -> Void) throws {
     let prompt = "A red teapot on a wooden table beside a window, soft morning light."
@@ -101,9 +160,17 @@ enum SpeedCheck {
       log("")
       log("== Weights streamed with \(mode)\(mode == .mmap ? ", read-ahead on" : "")")
       _ = streamStats()
+      _ = readOrder()
+      var stages: [String] = []
       let t0 = Date()
-      let context = try autoreleasepool { try MOSSPipeline.encode(prompt: prompt) { _ in } }
+      let context = try autoreleasepool {
+        try MOSSPipeline.encode(prompt: prompt, cached: false) {
+          if $0.hasPrefix("text stage") { stages.append($0) }
+        }
+      }
       log(String(format: "text encoder %.1f s, ", Date().timeIntervalSince(t0)) + streamStats())
+      for stage in stages { log("  \(stage)") }
+      if mode == .pread { log("  " + readOrder()) }
       var steps: [String] = []
       let request = MOSSPipeline.Request(prompt: prompt, size: 1024, steps: 3, seed: 1)
       let t1 = Date()
@@ -116,6 +183,21 @@ enum SpeedCheck {
       for step in steps { log("  \(step)") }
       log("  footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())")
     }
+  }
+
+  /// The order weights were read in since the last call, as each read's position in
+  /// file order (0 = first weight in the file), and how often a read went backwards.
+  static func readOrder() -> String {
+    var offsets = [UInt64](repeating: 0, count: 4_096)
+    var sizes = [UInt64](repeating: 0, count: 4_096)
+    let count = Int(ccv_nnc_mps_stream_trace(&offsets, &sizes, 4_096))
+    let reads = Array(offsets.prefix(count))
+    let rank = Dictionary(
+      Set(reads).sorted().enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+    let order = reads.map { rank[$0]! }
+    let backwards = zip(order, order.dropFirst()).filter { $1 < $0 }.count
+    return "read order (\(count) reads, \(backwards) backwards): "
+      + order.map(String.init).joined(separator: " ")
   }
 
   static func run(log: @escaping (String) -> Void) {
@@ -136,7 +218,6 @@ enum SpeedCheck {
         log("pass \(pass): \(String(format: "%.2f", speed)) GB/s over \(bytes / 1_048_576) MB")
       }
 
-      try blockCompute(log: log)
       try streaming(log: log)
     } catch {
       log("FAILED: \(error)")

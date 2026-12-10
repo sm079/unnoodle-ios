@@ -74,12 +74,36 @@ enum MOSSPipeline {
     return snapped + [0]
   }
 
-  /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU.
-  static func encode(prompt: String, warm: Bool = false, log: (String) -> Void) throws
+  /// Recently encoded prompts, newest last: generating again with the same prompt and
+  /// a new seed skips the text encoder.
+  private static var encodedPrompts: [(prompt: String, hidden: Tensor<Float16>)] = []
+  static let encodedPromptLimit = 4
+
+  /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU. Reuses the
+  /// result for a prompt encoded recently unless `cached` is false.
+  static func encode(
+    prompt: String, warm: Bool = false, cached: Bool = true, log: (String) -> Void
+  ) throws -> Tensor<Float16> {
+    if cached, let index = encodedPrompts.firstIndex(where: { $0.prompt == prompt }) {
+      let entry = encodedPrompts.remove(at: index)
+      encodedPrompts.append(entry)
+      log("text: \(entry.hidden.shape[0]) tokens (same prompt as before, reused)")
+      return entry.hidden
+    }
+    let hidden = try encodeUncached(prompt: prompt, warm: warm, log: log)
+    encodedPrompts.removeAll { $0.prompt == prompt }
+    encodedPrompts.append((prompt, hidden))
+    if encodedPrompts.count > encodedPromptLimit { encodedPrompts.removeFirst() }
+    return hidden
+  }
+
+  private static func encodeUncached(prompt: String, warm: Bool, log: (String) -> Void) throws
     -> Tensor<Float16>
   {
+    let t0 = Date()
     let ids = try tokenizer().mossPrompt(prompt)
     let embeddings = try Int8EmbeddingTable(url: path(embeddingFile)).lookup(ids)
+    log(String(format: "text stage: tokenize + embed %.2f s", Date().timeIntervalSince(t0)))
     return try encode(embeddings: embeddings, warm: warm, log: log)
   }
 
@@ -93,32 +117,49 @@ enum MOSSPipeline {
     let length = embeddings.shape[0]
     var hidden: Tensor<Float16>?
     var failure: Error?
+    var stageLog = ""
     let graph = DynamicGraph()
     graph.withNoGrad {
       graph.openStore(
         path(textStore).path, flags: .readOnly, externalStore: path(textData).path
       ) { store in
         do {
-          let inputs: [DynamicGraph.AnyTensor] = [
-            graph.variable(embeddings.toGPU(0)),
-            graph.variable(qwen35Rotary(length: length).toGPU(0)),
-            graph.variable(Tensor<Float>(Array(repeating: 0, count: 32 * 128 * 128), .CPU, .HWC(32, 128, 128)).toGPU(0)),
-            graph.variable(Tensor<Float16>(Array(repeating: 0, count: 3 * 8_192), .CPU, .NHWC(1, 3, 1, 8_192)).toGPU(0)),
-            graph.variable(qwen35LowerTriangles().toGPU(0)),
-          ]
+          let inputs = textInputs(graph: graph, embeddings: embeddings)
+          var t = Date()
           let model = Qwen35TextEncoder(length: length)
           model.compile(inputs: inputs)
+          let compile = Date().timeIntervalSince(t)
+          t = Date()
           try store.read("text", model: model, strict: true, codec: [.jit, .q8p, .externalOnDemand])
+          let load = Date().timeIntervalSince(t)
+          t = Date()
           let output = model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self)
           hidden = output.rawValue.toCPU()
+          stageLog = String(
+            format: "text stage: build + compile %.2f s, load %.2f s, forward %.2f s", compile, load,
+            Date().timeIntervalSince(t))
         } catch {
           failure = error
         }
       }
     }
     if let failure { throw failure }
+    log(stageLog)
     log("text: \(length) tokens")
     return hidden!
+  }
+
+  /// Text encoder inputs: embeddings, rotary table, zero delta-rule state, conv padding
+  /// and the lower-triangle masks.
+  static func textInputs(graph: DynamicGraph, embeddings: Tensor<Float16>) -> [DynamicGraph.AnyTensor] {
+    let length = embeddings.shape[0]
+    return [
+      graph.variable(embeddings.toGPU(0)),
+      graph.variable(qwen35Rotary(length: length).toGPU(0)),
+      graph.variable(Tensor<Float>(Array(repeating: 0, count: 32 * 128 * 128), .CPU, .HWC(32, 128, 128)).toGPU(0)),
+      graph.variable(Tensor<Float16>(Array(repeating: 0, count: 3 * 8_192), .CPU, .NHWC(1, 3, 1, 8_192)).toGPU(0)),
+      graph.variable(qwen35LowerTriangles().toGPU(0)),
+    ]
   }
 
   /// Samples latents [pixels, 128] with the DiT (+ LoRA if present).
