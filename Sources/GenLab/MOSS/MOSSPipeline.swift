@@ -28,6 +28,9 @@ enum MOSSPipeline {
   static let textData = "qwen3.5_9b_q8p.ckpt-tensordata"
   static let embeddingFile = "qwen3.5_9b_embed_i8.bin"
   static let vaeStore = "flux2_vae_decoder_f16.ckpt"
+  static let encoderStore = "flux2_vae_encoder_f16.ckpt"
+  /// The 4-step LoRA and Moss-Image-Edit's LoRA, ranks stacked (tools/convert_pipeline.py lora).
+  static let editLoRAStore = "moss_image_edit_4step_lora_f16.ckpt"
   static let tokenizerFile = "qwen3.5_tokenizer.json"
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
@@ -162,20 +165,40 @@ enum MOSSPipeline {
     ]
   }
 
-  /// Samples latents [pixels, 128] with the DiT (+ LoRA if present).
+  /// Samples latents [pixels, 128] with the DiT (+ LoRA if present), square.
   static func sample(
     context: Tensor<Float16>, request: Request, useLoRA: Bool, warm: Bool = false,
+    log: (String) -> Void
+  ) throws -> Tensor<Float16> {
+    let grid = MOSSConfig.grid(forPixels: request.size)
+    return try sample(
+      context: context, gridHeight: grid, gridWidth: grid, steps: request.steps,
+      seed: request.seed, lora: useLoRA ? (loraStore, .fourStep) : nil, reference: nil,
+      warm: warm, log: log)
+  }
+
+  /// An edit's reference image: normalized latents [tokens, 128] on a grid.
+  struct Reference {
+    let latents: Tensor<Float16>
+    let gridHeight: Int
+    let gridWidth: Int
+  }
+
+  /// Samples latents [gridHeight · gridWidth, 128] with the DiT, a LoRA store, and for an
+  /// edit, a reference image whose per-block keys and values are computed first.
+  static func sample(
+    context: Tensor<Float16>, gridHeight: Int, gridWidth: Int, steps: Int, seed: UInt64,
+    lora: (store: String, ranks: MOSSLoRARanks)?, reference: Reference?, warm: Bool = false,
     log: (String) -> Void
   ) throws -> Tensor<Float16> {
     EngineSettings.useStream(EngineSettings.ditStream)
     let warmer = warm ? FileWarmer(path: path(ditStore + "-tensordata").path) : nil
     defer { warmer?.stop() }
-    let grid = MOSSConfig.grid(forPixels: request.size)
-    let pixels = grid * grid
+    let pixels = gridHeight * gridWidth
     let textLength = context.shape[0]
-    var rng = SeededGaussian(seed: request.seed)
+    var rng = SeededGaussian(seed: seed)
     var x = (0..<(pixels * 128)).map { _ in Float(rng.next()) }
-    let sigmas = sigmas(steps: request.steps)
+    let sigmas = sigmas(steps: steps)
     var failure: Error?
     let graph = DynamicGraph()
     graph.withNoGrad {
@@ -184,10 +207,52 @@ enum MOSSPipeline {
         externalStore: ModelFiles.externalData(for: path(ditStore)).path
       ) { store in
         do {
+          func loadLoRA(_ model: Model) {
+            guard let lora else { return }
+            graph.openStore(path(lora.store).path, flags: .readOnly) { loraStore in
+              loraStore.read("dit", model: model, codec: [.jit])
+            }
+          }
+          // The reference's keys and values for every block, computed once at t = 0.
+          var referenceKV: [DynamicGraph.AnyTensor] = []
+          if let reference {
+            let t0 = Date()
+            referenceKV = try autoreleasepool {
+              let tokens = reference.gridHeight * reference.gridWidth
+              let inputs: [DynamicGraph.AnyTensor] = [
+                graph.variable(reference.latents.toGPU(0)),
+                graph.variable(
+                  mossReferenceRotary(gridHeight: reference.gridHeight, gridWidth: reference.gridWidth)
+                    .toGPU(0)),
+                graph.variable(mossTimeSinusoid(0).toGPU(0)),
+              ]
+              let model = MOSSReferenceKV(tokens: tokens, lora: lora?.ranks)
+              model.compile(inputs: inputs)
+              log("reference: compiled, footprint \(DeviceInfo.footprintMB()) MB")
+              try store.read("dit", model: model, strict: lora == nil, codec: ModelFiles.ditWeights.codec)
+              log("reference: DiT weights mapped, footprint \(DeviceInfo.footprintMB()) MB")
+              loadLoRA(model)
+              log("reference: LoRA loaded, footprint \(DeviceInfo.footprintMB()) MB")
+              let kv = Array(model(inputs: inputs[0], Array(inputs.dropFirst())).dropLast())
+              log("reference: keys and values computed, footprint \(DeviceInfo.footprintMB()) MB")
+              // Reading results back waits for the GPU. It must finish before this model,
+              // and the LoRA weights it holds, are released at the end of this scope:
+              // without the wait the first on-device edit decoded to a white image.
+              log("reference latents: " + Parity.stats(reference.latents))
+              for index in [0, 1, kv.count - 2, kv.count - 1] {
+                let t = DynamicGraph.Tensor<Float16>(kv[index]).rawValue.toCPU()
+                log("reference \(index % 2 == 0 ? "keys" : "values") block \(index / 2): " + Parity.stats(t))
+              }
+              return kv
+            }
+            log(String(format: "reference: %d tokens, %.1f s", reference.gridHeight * reference.gridWidth, Date().timeIntervalSince(t0)))
+          }
           let contextVariable = graph.variable(context.toGPU(0))
           let textRotary = graph.variable(
-            mossRotary(grid: grid, textLength: textLength, textOnly: true).toGPU(0))
-          let rotary = graph.variable(mossRotary(grid: grid, textLength: textLength).toGPU(0))
+            mossRotary(gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength, textOnly: true)
+              .toGPU(0))
+          let rotary = graph.variable(
+            mossRotary(gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength).toGPU(0))
           func latents() -> DynamicGraph.Tensor<Float16> {
             var t = Tensor<Float16>(.CPU, .WC(pixels, 128))
             t.withUnsafeMutableBytes { raw in
@@ -196,25 +261,28 @@ enum MOSSPipeline {
             }
             return graph.variable(t.toGPU(0))
           }
-          let (model, _) = MOSSDiT(pixels: pixels, textLength: textLength, lora: useLoRA)
-          let first: [DynamicGraph.AnyTensor] = [
-            latents(), contextVariable, textRotary, rotary,
-            graph.variable(mossTimeSinusoid(sigmas[0] * 1_000).toGPU(0)),
-          ]
-          model.compile(inputs: first)
-          try store.read("dit", model: model, strict: !useLoRA, codec: ModelFiles.ditWeights.codec)
-          if useLoRA {
-            graph.openStore(path(loraStore).path, flags: .readOnly) { lora in
-              lora.read("dit", model: model, codec: [.jit])
-            }
+          let (model, _) = MOSSDiT(
+            pixels: pixels, textLength: textLength, lora: lora != nil,
+            loraRanks: lora?.ranks ?? .fourStep,
+            references: reference.map { $0.gridHeight * $0.gridWidth } ?? 0)
+          func inputs(_ sigma: Double) -> [DynamicGraph.AnyTensor] {
+            [
+              latents(), contextVariable, textRotary, rotary,
+              graph.variable(mossTimeSinusoid(sigma * 1_000).toGPU(0)),
+            ] + referenceKV
           }
+          model.compile(inputs: inputs(sigmas[0]))
+          try store.read("dit", model: model, strict: lora == nil, codec: ModelFiles.ditWeights.codec)
+          loadLoRA(model)
+          if reference != nil { log("sampling: model ready, footprint \(DeviceInfo.footprintMB()) MB") }
           for step in 0..<(sigmas.count - 1) {
             let t0 = Date()
             // Each step reads every block's weights again, front to back.
             warmer?.start()
-            let time = graph.variable(mossTimeSinusoid(sigmas[step] * 1_000).toGPU(0))
-            let velocity = model(inputs: latents(), contextVariable, textRotary, rotary, time)[0]
+            let stepInputs = inputs(sigmas[step])
+            let velocity = model(inputs: stepInputs[0], Array(stepInputs.dropFirst()))[0]
               .as(of: Float16.self).rawValue.toCPU()
+            if reference != nil { log("velocity step \(step + 1): " + Parity.stats(velocity)) }
             let dt = Float(sigmas[step + 1] - sigmas[step])
             velocity.withUnsafeBytes { raw in
               let v = raw.bindMemory(to: Float16.self)
@@ -238,23 +306,35 @@ enum MOSSPipeline {
     return out
   }
 
-  /// Decodes transformer latents [pixels, 128] to an image.
+  /// Latent batch-norm statistics (mean, variance) per transformer channel, from a VAE store.
+  static func latentStatistics(_ store: DynamicGraph.Store) throws -> (mean: [Float], variance: [Float]) {
+    guard let mean = store.read("bn.running_mean", kind: .CPU),
+      let variance = store.read("bn.running_var", kind: .CPU)
+    else { throw SafeTensorsFile.Failure.missing("bn statistics") }
+    let m = Tensor<Float>(from: mean)
+    let v = Tensor<Float>(from: variance)
+    return ((0..<128).map { m[$0] }, (0..<128).map { v[$0] })
+  }
+
+  /// Decodes transformer latents [pixels, 128] to an image, square.
   static func decode(latents: Tensor<Float16>, grid: Int) throws -> CGImage {
+    try decode(latents: latents, gridHeight: grid, gridWidth: grid)
+  }
+
+  /// Decodes transformer latents [gridHeight · gridWidth, 128] to an image.
+  static func decode(latents: Tensor<Float16>, gridHeight: Int, gridWidth: Int) throws -> CGImage {
     var image: Tensor<Float16>?
     var failure: Error?
     let graph = DynamicGraph()
     graph.withNoGrad {
       graph.openStore(path(vaeStore).path, flags: .readOnly) { store in
         do {
-          guard let mean = store.read("bn.running_mean", kind: .CPU),
-            let variance = store.read("bn.running_var", kind: .CPU)
-          else { throw SafeTensorsFile.Failure.missing("bn statistics") }
-          let m = Tensor<Float>(from: mean)
-          let v = Tensor<Float>(from: variance)
+          let statistics = try latentStatistics(store)
           let z = mossLatentsToVAE(
-            latents, grid: grid, mean: (0..<128).map { m[$0] }, variance: (0..<128).map { v[$0] })
+            latents, gridHeight: gridHeight, gridWidth: gridWidth, mean: statistics.mean,
+            variance: statistics.variance)
           let input = graph.variable(z.toGPU(0))
-          let decoder = FLUX2Decoder(latentHeight: 2 * grid, latentWidth: 2 * grid)
+          let decoder = FLUX2Decoder(latentHeight: 2 * gridHeight, latentWidth: 2 * gridWidth)
           decoder.compile(inputs: input)
           try store.read("decoder", model: decoder, strict: true, codec: [.jit])
           image = decoder(inputs: input)[0].as(of: Float16.self).rawValue.toCPU()
@@ -264,14 +344,117 @@ enum MOSSPipeline {
       }
     }
     if let failure { throw failure }
-    return try rgbImage(image!, side: 16 * grid)
+    return try rgbImage(image!, width: 16 * gridWidth, height: 16 * gridHeight)
+  }
+
+  /// Encodes an image (sides multiples of 16) to normalized transformer latents.
+  static func encodeImage(_ image: CGImage, width: Int, height: Int) throws -> Reference {
+    var pixels = [UInt8](repeating: 0, count: width * height * 4)
+    guard
+      let context = CGContext(
+        data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw PipelineError("cannot draw the input image") }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    var input = Tensor<Float16>(.CPU, .NCHW(1, 3, height, width))
+    input.withUnsafeMutableBytes { raw in
+      let p = raw.bindMemory(to: Float16.self)
+      let plane = width * height
+      for i in 0..<plane {
+        for c in 0..<3 { p[c * plane + i] = Float16(Float(pixels[i * 4 + c]) / 127.5 - 1) }
+      }
+    }
+    var result: Reference?
+    var failure: Error?
+    let graph = DynamicGraph()
+    graph.withNoGrad {
+      graph.openStore(path(encoderStore).path, flags: .readOnly) { store in
+        do {
+          let statistics = try latentStatistics(store)
+          let x = graph.variable(input.toGPU(0))
+          let encoder = FLUX2Encoder(height: height, width: width)
+          encoder.compile(inputs: x)
+          try store.read("encoder", model: encoder, strict: true, codec: [.jit])
+          let encoded = encoder(inputs: x)[0].as(of: Float16.self).rawValue.toCPU()
+          result = Reference(
+            latents: vaeToMossLatents(
+              encoded, gridHeight: height / 16, gridWidth: width / 16, mean: statistics.mean,
+              variance: statistics.variance),
+            gridHeight: height / 16, gridWidth: width / 16)
+        } catch {
+          failure = error
+        }
+      }
+    }
+    if let failure { throw failure }
+    return result!
+  }
+
+  /// Sides (multiples of 16) for an aspect ratio, about `area` pixels in total.
+  static func dimensions(width: Int, height: Int, area: Double) -> (width: Int, height: Int) {
+    let scale = (area / Double(width * height)).squareRoot()
+    func round16(_ v: Double) -> Int { max(16, Int((v / 16).rounded()) * 16) }
+    return (round16(Double(width) * scale), round16(Double(height) * scale))
+  }
+
+  /// Edits an image with an instruction (Moss-Image-Edit LoRA stacked on the 4-step LoRA):
+  /// the image is encoded as a reference with its long side at most 512 pixels, the output
+  /// keeps its aspect ratio at about size x size pixels. Saves the PNG to Documents/Images.
+  static func edit(
+    image: CGImage, prompt: String, size: Int = 768, steps: Int = 4, seed: UInt64,
+    log: @escaping (String) -> Void
+  ) throws -> Result {
+    EngineSettings.apply()
+    let start = Date()
+    let missing = (missingFiles() + [editLoRAStore, encoderStore]).filter {
+      !FileManager.default.fileExists(atPath: path($0).path)
+    }
+    guard missing.isEmpty else {
+      throw PipelineError("model files not in the models folder yet: \(missing.joined(separator: ", "))")
+    }
+    let longest = max(image.width, image.height)
+    let referenceScale = min(1, 512 / Double(longest))
+    let reference = dimensions(
+      width: image.width, height: image.height,
+      area: Double(image.width * image.height) * referenceScale * referenceScale)
+    let output = dimensions(width: image.width, height: image.height, area: Double(size * size))
+    log("edit: \(prompt)")
+    log("input \(image.width)x\(image.height), reference \(reference.width)x\(reference.height), output \(output.width)x\(output.height), \(steps) steps, seed \(seed)")
+    var t = Date()
+    let context = try autoreleasepool { try encode(prompt: prompt, log: log) }
+    log(String(format: "text encoder: %.1f s", Date().timeIntervalSince(t)))
+    t = Date()
+    let encoded = try autoreleasepool { try encodeImage(image, width: reference.width, height: reference.height) }
+    log(String(format: "image encoder: %.1f s", Date().timeIntervalSince(t)))
+    t = Date()
+    let latents = try autoreleasepool {
+      try sample(
+        context: context, gridHeight: output.height / 16, gridWidth: output.width / 16,
+        steps: steps, seed: seed, lora: (editLoRAStore, .edit), reference: encoded, log: log)
+    }
+    log(String(format: "sampling: %.1f s", Date().timeIntervalSince(t)))
+    t = Date()
+    let result = try autoreleasepool {
+      try decode(latents: latents, gridHeight: output.height / 16, gridWidth: output.width / 16)
+    }
+    log(String(format: "decode: %.1f s", Date().timeIntervalSince(t)))
+    let file = try save(result)
+    let seconds = Date().timeIntervalSince(start)
+    log(String(format: "total: %.1f s, footprint %d MB", seconds, DeviceInfo.footprintMB()))
+    return Result(image: result, file: file, seconds: seconds)
   }
 
   static func rgbImage(_ tensor: Tensor<Float16>, side: Int) throws -> CGImage {
-    var pixels = [UInt8](repeating: 255, count: side * side * 4)
+    try rgbImage(tensor, width: side, height: side)
+  }
+
+  static func rgbImage(_ tensor: Tensor<Float16>, width: Int, height: Int) throws -> CGImage {
+    var pixels = [UInt8](repeating: 255, count: width * height * 4)
     tensor.withUnsafeBytes { raw in
       let p = raw.bindMemory(to: Float16.self)
-      let plane = side * side
+      let plane = width * height
       for i in 0..<plane {
         for c in 0..<3 {
           let v = (Float(p[c * plane + i]) + 1) * 127.5
@@ -282,7 +465,7 @@ enum MOSSPipeline {
     let provider = CGDataProvider(data: Data(pixels) as CFData)!
     guard
       let image = CGImage(
-        width: side, height: side, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: side * 4,
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
         space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
         provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)

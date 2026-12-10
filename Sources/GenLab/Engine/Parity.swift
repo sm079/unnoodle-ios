@@ -34,6 +34,25 @@ enum Parity {
       + String(format: "%.3g", maxAbs) + sizeNote
   }
 
+  /// "max |x| …, mean |x| …, NaN/Inf n" for a quick look at a tensor's range.
+  static func stats(_ values: [Float]) -> String {
+    var maxAbs: Float = 0
+    var sum: Double = 0
+    var nonFinite = 0
+    for v in values {
+      guard v.isFinite else {
+        nonFinite += 1
+        continue
+      }
+      maxAbs = max(maxAbs, abs(v))
+      sum += Double(abs(v))
+    }
+    return String(format: "max |x| %.4g, mean |x| %.4g", maxAbs, sum / Double(max(1, values.count)))
+      + (nonFinite > 0 ? ", NaN/Inf \(nonFinite)" : "")
+  }
+
+  static func stats(_ tensor: Tensor<Float16>) -> String { stats(floats(tensor)) }
+
   static func compare(_ label: String, _ actual: Tensor<Float16>, _ expected: [Float]) -> String {
     compare(label, floats(actual), expected)
   }

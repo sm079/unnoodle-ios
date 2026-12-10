@@ -1,5 +1,26 @@
+import PhotosUI
 import SwiftUI
 import UIKit
+
+/// Built-in photos with an edit instruction, for testing edits without picking a photo.
+struct EditExample: Identifiable {
+  let file: String
+  let instruction: String
+  var id: String { file }
+
+  static let all = [
+    EditExample(
+      file: "teapot", instruction: "Change the teapot to glossy blue ceramic. Keep everything else unchanged."),
+    EditExample(
+      file: "bookshop",
+      instruction: "Make the sleeping cat orange. Keep the sign, the books and the window unchanged."),
+  ]
+
+  var image: UIImage? {
+    Bundle.module.url(forResource: file, withExtension: "jpg", subdirectory: "EditExamples")
+      .flatMap { UIImage(contentsOfFile: $0.path) }
+  }
+}
 
 /// Text-to-image models the Generate screen offers.
 enum ImageModel: String, CaseIterable, Identifiable {
@@ -10,9 +31,15 @@ enum ImageModel: String, CaseIterable, Identifiable {
 
 /// Main screen: prompt in, image out.
 struct GenerateView: View {
-  @State private var prompt = "A red teapot on a wooden table beside a window, soft morning light."
+  @State private var prompt = EditExample.all.first?.instruction
+    ?? "A red teapot on a wooden table beside a window, soft morning light."
   @State private var size = 768
   @State private var model = ImageModel.moss
+  /// A photo to edit (MOSS only); the prompt is then the edit instruction.
+  @State private var photoItem: PhotosPickerItem?
+  // While testing edits, start with the first built-in example.
+  @State private var photo: UIImage? = EditExample.all.first?.image
+  private var editing: Bool { model == .moss && photo != nil }
   @State private var running = false
   @State private var status = ""
   @State private var image: UIImage?
@@ -24,7 +51,7 @@ struct GenerateView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-          TextField("Describe the image", text: $prompt, axis: .vertical)
+          TextField(editing ? "Describe the change" : "Describe the image", text: $prompt, axis: .vertical)
             .lineLimit(3...8)
             .textFieldStyle(.roundedBorder)
             .disabled(running)
@@ -33,6 +60,46 @@ struct GenerateView: View {
           }
           .pickerStyle(.segmented)
           .disabled(running)
+          if model == .moss {
+            HStack(spacing: 12) {
+              PhotosPicker(selection: $photoItem, matching: .images) {
+                Label(photo == nil ? "Choose a photo to edit" : "Change photo", systemImage: "photo")
+              }
+              .disabled(running)
+              if let photo {
+                Image(uiImage: photo)
+                  .resizable()
+                  .scaledToFill()
+                  .frame(width: 44, height: 44)
+                  .clipShape(RoundedRectangle(cornerRadius: 6))
+                Button("Remove", role: .destructive) {
+                  self.photo = nil
+                  photoItem = nil
+                }
+                .disabled(running)
+              }
+            }
+            .onChange(of: photoItem) { _, item in loadPhoto(item) }
+            HStack(spacing: 8) {
+              Text("Examples").font(.footnote).foregroundStyle(.secondary)
+              ForEach(EditExample.all) { example in
+                Button {
+                  photo = example.image
+                  photoItem = nil
+                  prompt = example.instruction
+                } label: {
+                  if let image = example.image {
+                    Image(uiImage: image)
+                      .resizable()
+                      .scaledToFill()
+                      .frame(width: 44, height: 44)
+                      .clipShape(RoundedRectangle(cornerRadius: 6))
+                  }
+                }
+                .disabled(running)
+              }
+            }
+          }
           Picker("Size", selection: $size) {
             Text("512").tag(512)
             Text("768").tag(768)
@@ -43,7 +110,7 @@ struct GenerateView: View {
           Button {
             generate()
           } label: {
-            Text(running ? "Generating…" : "Generate")
+            Text(running ? (editing ? "Editing…" : "Generating…") : (editing ? "Edit" : "Generate"))
               .frame(maxWidth: .infinity)
           }
           .buttonStyle(.borderedProminent)
@@ -112,12 +179,32 @@ struct GenerateView: View {
     }
   }
 
+  /// Loads the picked photo, upright (EXIF orientation applied), as a CGImage-backed UIImage.
+  private func loadPhoto(_ item: PhotosPickerItem?) {
+    guard let item else { return }
+    Task {
+      guard let data = try? await item.loadTransferable(type: Data.self),
+        let image = UIImage(data: data)
+      else {
+        status = "Could not load that photo."
+        return
+      }
+      let format = UIGraphicsImageRendererFormat()
+      format.scale = 1
+      let upright = UIGraphicsImageRenderer(size: image.size, format: format).image { _ in
+        image.draw(in: CGRect(origin: .zero, size: image.size))
+      }
+      photo = upright
+    }
+  }
+
   private func generate() {
     running = true
     status = "Starting…"
     UIApplication.shared.isIdleTimerDisabled = true
     let request = MOSSPipeline.Request(prompt: prompt, size: size)
     let model = model
+    let source = editing ? photo?.cgImage : nil
     Task.detached(priority: .userInitiated) {
       let live = ReportStore.LiveReport(kind: "generate")
       live.append(DeviceInfo.summary())
@@ -130,7 +217,10 @@ struct GenerateView: View {
       }
       do {
         let result =
-          model == .anima
+          source != nil
+          ? try MOSSPipeline.edit(
+            image: source!, prompt: request.prompt, size: request.size, seed: request.seed, log: log)
+          : model == .anima
           ? try AnimaPipeline.generate(
             prompt: request.prompt, size: request.size, seed: request.seed, log: log)
           : try MOSSPipeline.generate(request, log: log)
