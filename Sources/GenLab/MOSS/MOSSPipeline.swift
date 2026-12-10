@@ -233,7 +233,7 @@ enum MOSSPipeline {
               log("reference: DiT weights mapped, footprint \(DeviceInfo.footprintMB()) MB")
               loadLoRA(model)
               log("reference: LoRA loaded, footprint \(DeviceInfo.footprintMB()) MB")
-              let kv = model(inputs: inputs[0], Array(inputs.dropFirst()))
+              let kv = Array(model(inputs: inputs[0], Array(inputs.dropFirst())).dropLast())
               log("reference: keys and values computed, footprint \(DeviceInfo.footprintMB()) MB")
               return kv
             }

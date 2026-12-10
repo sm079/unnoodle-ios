@@ -242,7 +242,8 @@ private func mossBlocks(
 /// not depend on the image being generated, so they are computed once per edit.
 /// Inputs: reference latents [tokens, 128], their rotary table [1, tokens, 1, 128] (see
 /// `mossReferenceRotary`), time sinusoid of 0 [1, 256].
-/// Outputs: keys and values of every block, [1, tokens, 24, 128] each, alternating.
+/// Outputs: keys and values of every block, [1, tokens, 24, 128] each, alternating, then
+/// the final hidden state (unused).
 func MOSSReferenceKV(
   tokens: Int, layers: Int = MOSSConfig.layers, lora: MOSSLoRARanks?, options: MOSSOptions = .current
 ) -> Model {
@@ -252,10 +253,12 @@ func MOSSReferenceKV(
   let time = Input()
   let (_, modulation) = mossModulation(b, time: time)
   let video = b.dense(MOSSConfig.width, "video_embedder", bias: true, name: "video_embedder")(latents)
-  let (_, kv) = mossBlocks(
+  let (x, kv) = mossBlocks(
     video, length: tokens, layers: layers, rotary: rotary, modulation: modulation, bindings: b,
     lora: lora, references: nil)
-  return Model([latents, rotary, time], kv.flatMap { [$0.keys, $0.values] })
+  // The final hidden state is output too, unused: s4nnc models must not have nodes that
+  // lead nowhere (the last block's output projection and FFN would).
+  return Model([latents, rotary, time], kv.flatMap { [$0.keys, $0.values] } + [x])
 }
 
 /// The whole MOSS-Image transformer as one graph, the way Draw Things runs it:
