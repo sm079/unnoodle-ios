@@ -38,12 +38,9 @@ enum SpeedCheck {
     let textLength = 32
     log("")
     log("== DiT block options at 1024x1024, first \(layers) blocks, \(textLength) text tokens")
-    log("ms per block (passes 1/2/3), relative error vs the first row")
-    var variants: [MOSSOptions] = [MOSSOptions()]
-    variants.append(MOSSOptions(fp16Gate: true))
-    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true))
-    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true, attention: .hadamard))
-    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true, attention: .int8))
+    log("ms per block (passes 1/2/3), relative error vs the first row; bare skips everything but projections and attention")
+    let fp32 = MOSSOptions(fp16Gate: false, fp16QKNorm: false)
+    let variants: [MOSSOptions] = [fp32, MOSSOptions(), MOSSOptions(bare: true)]
     var baseline: [Float]?
     for options in variants {
       var line = ""
@@ -107,6 +104,31 @@ enum SpeedCheck {
     }
   }
 
+  /// Text encoder and 3 DiT steps at 1024x1024 with weights streamed by mmap and by pread.
+  static func streaming(log: @escaping (String) -> Void) throws {
+    let prompt = "A red teapot on a wooden table beside a window, soft morning light."
+    for mode in [StreamMode.mmap, .pread] {
+      ccv_nnc_mps_set_stream_mode(mode.rawValue)
+      log("")
+      log("== Weights streamed with \(mode), read-ahead on")
+      _ = streamStats()
+      let t0 = Date()
+      let context = try autoreleasepool { try MOSSPipeline.encode(prompt: prompt) { _ in } }
+      log(String(format: "text encoder %.1f s, ", Date().timeIntervalSince(t0)) + streamStats())
+      var steps: [String] = []
+      let request = MOSSPipeline.Request(prompt: prompt, size: 1024, steps: 3, seed: 1)
+      let t1 = Date()
+      _ = try autoreleasepool {
+        try MOSSPipeline.sample(context: context, request: request, useLoRA: true) {
+          steps.append($0.replacingOccurrences(of: "step ", with: "") + " - " + streamStats())
+        }
+      }
+      log(String(format: "DiT 1024x1024, 3 steps: %.1f s", Date().timeIntervalSince(t1)))
+      for step in steps { log("  \(step)") }
+      log("  footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())")
+    }
+  }
+
   static func run(log: @escaping (String) -> Void) {
     EngineSettings.apply()
     log(DeviceInfo.summary())
@@ -127,6 +149,7 @@ enum SpeedCheck {
       }
 
       try blockCompute(log: log)
+      try streaming(log: log)
     } catch {
       log("FAILED: \(error)")
     }

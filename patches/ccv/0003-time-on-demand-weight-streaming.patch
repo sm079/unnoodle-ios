@@ -21,7 +21,7 @@ index 1c6dcacd..1b6909c9 100644
  /** @} */
  
 diff --git a/lib/nnc/mps/ccv_nnc_mps.m b/lib/nnc/mps/ccv_nnc_mps.m
-index 51988949..49f2072a 100644
+index 51988949..8a03cc7a 100644
 --- a/lib/nnc/mps/ccv_nnc_mps.m
 +++ b/lib/nnc/mps/ccv_nnc_mps.m
 @@ -17,6 +17,37 @@
@@ -62,10 +62,55 @@ index 51988949..49f2072a 100644
  
  id<MTLDevice> ccv_nnc_default_device(void)
  {
-@@ -661,14 +692,44 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+@@ -655,20 +686,90 @@ int mpunpinmemory(void* const ptr)
+ 	return status;
+ }
+ 
++// The last on-demand buffer brought in. A kernel asks for the same weight more than
++// once in a row; reuse it rather than map or read the slice again.
++static os_unfair_lock _ccv_nnc_mps_stream_cache_lock = OS_UNFAIR_LOCK_INIT;
++static const void* _ccv_nnc_mps_stream_cache_key = 0;
++static NSString* _ccv_nnc_mps_stream_cache_path = nil;
++static NSUInteger _ccv_nnc_mps_stream_cache_offset = 0;
++static NSUInteger _ccv_nnc_mps_stream_cache_size = 0;
++static id _ccv_nnc_mps_stream_cache_buffer = nil;
++
++static id _ccv_nnc_mps_stream_cache_get(MTLFileBackedBuffer* const key)
++{
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_cache_lock);
++	// Match the slice too: a freed object's address can be reused for another one.
++	const int hit = key == _ccv_nnc_mps_stream_cache_key && key.offset == _ccv_nnc_mps_stream_cache_offset &&
++		key.size == _ccv_nnc_mps_stream_cache_size && [key.path isEqualToString:_ccv_nnc_mps_stream_cache_path];
++	id buffer = hit ? [[_ccv_nnc_mps_stream_cache_buffer retain] autorelease] : nil;
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_cache_lock);
++	return buffer;
++}
++
++static void _ccv_nnc_mps_stream_cache_set(MTLFileBackedBuffer* const key, id buffer)
++{
++	NSString* const path = [key.path copy];
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_cache_lock);
++	id old = _ccv_nnc_mps_stream_cache_buffer;
++	NSString* old_path = _ccv_nnc_mps_stream_cache_path;
++	_ccv_nnc_mps_stream_cache_key = key;
++	_ccv_nnc_mps_stream_cache_path = path;
++	_ccv_nnc_mps_stream_cache_offset = key.offset;
++	_ccv_nnc_mps_stream_cache_size = key.size;
++	_ccv_nnc_mps_stream_cache_buffer = [buffer retain];
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_cache_lock);
++	[old release];
++	[old_path release];
++}
++
+ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+ {
+ 	id obj = (id)tensor->data.u8;
  	if ([obj isKindOfClass:[MTLFileBackedBuffer class]])
  	{
  		MTLFileBackedBuffer* fileBackedBuffer = (MTLFileBackedBuffer*)obj;
++		id cached = _ccv_nnc_mps_stream_cache_get(fileBackedBuffer);
++		if (cached)
++			return (id<MTLBuffer>)cached;
 +		const uint64_t read_start = mach_absolute_time();
  		int fd = open(fileBackedBuffer.path.UTF8String, O_RDONLY, 0);
  		size_t size = fileBackedBuffer.size;
@@ -94,6 +139,7 @@ index 51988949..49f2072a 100644
 +					vm_deallocate(mach_task_self(), (vm_address_t)ptr, len);
 +				}] autorelease];
 +				atomic_fetch_add(&_ccv_nnc_mps_stream_wrap_ticks, mach_absolute_time() - wrap_start);
++				_ccv_nnc_mps_stream_cache_set(fileBackedBuffer, obj);
 +				return (id<MTLBuffer>)obj;
 +			}
 +		}
@@ -107,11 +153,12 @@ index 51988949..49f2072a 100644
  		if (ccv_nnc_flags() & CCV_NNC_DISABLE_MMAP_MTL_BUFFER)
  		{
  #ifdef __x86_64__
-@@ -681,6 +742,7 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+@@ -681,6 +782,8 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
  			obj = [[ccv_nnc_default_device() newBufferWithBytesNoCopy:bufptr length:size options:MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared deallocator:^(void *ptr, NSUInteger len) {
  				munmap(ptr, len);
  			}] autorelease];
 +		atomic_fetch_add(&_ccv_nnc_mps_stream_wrap_ticks, mach_absolute_time() - wrap_start);
++		_ccv_nnc_mps_stream_cache_set(fileBackedBuffer, obj);
  	}
  	return (id<MTLBuffer>)obj;
  }
