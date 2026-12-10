@@ -6,6 +6,9 @@ import Foundation
 /// fresh data folder). On launch, model files that are new or changed in the share
 /// folder are copied in; unchanged ones are skipped.
 enum ModelSync {
+  /// Component folders of the share folder (and of the models folder on the phone).
+  static let folders = ["unet", "te", "vae", "loras"]
+
   /// Files copied from the share folder: converted models and check references.
   static func isModelFile(_ name: String) -> Bool {
     name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata") || name.hasSuffix(".bin")
@@ -56,18 +59,41 @@ enum ModelSync {
     NSFileCoordinator().coordinate(readingItemAt: folder, options: [], error: &coordinationError) {
       readable in
       let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-      let files =
-        (try? fm.contentsOfDirectory(at: readable, includingPropertiesForKeys: keys)) ?? []
-      let models = files.filter { isModelFile($0.lastPathComponent) }
+      // Model files at the top level and in the component folders, as paths relative to
+      // the share folder ("unet/moss_image_sft_i8x.ckpt"), mirrored under the models folder.
+      func listing(_ root: URL) -> [String: URL] {
+        var out: [String: URL] = [:]
+        for folder in [""] + folders {
+          let directory = folder.isEmpty ? root : root.appendingPathComponent(folder, isDirectory: true)
+          for file in (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)) ?? []
+          where isModelFile(file.lastPathComponent) {
+            out[folder.isEmpty ? file.lastPathComponent : folder + "/" + file.lastPathComponent] = file
+          }
+        }
+        return out
+      }
+      let models = listing(readable)
       if models.isEmpty { log("No model files in the share folder.") }
-      for file in models.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-        let target = ModelFiles.directory.appendingPathComponent(file.lastPathComponent)
+      // Mirror deletions: model files no longer in the share folder are removed here too,
+      // so clearing the share folder frees the phone. Only when the folder could be listed
+      // and still has model files, so an unreachable or empty folder never wipes the models.
+      if !models.isEmpty {
+        for (relative, file) in listing(ModelFiles.directory) where models[relative] == nil {
+          let size = ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) / 1_048_576
+          if (try? fm.removeItem(at: file)) != nil {
+            log("removed \(relative) (\(size) MB): no longer in the share folder")
+          }
+        }
+      }
+      for (relative, file) in models.sorted(by: { $0.key < $1.key }) {
+        let target = ModelFiles.directory.appendingPathComponent(relative)
+        try? fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
         let source = try? file.resourceValues(forKeys: Set(keys))
         let existing = try? target.resourceValues(forKeys: Set(keys))
         if let source, let existing, source.fileSize == existing.fileSize,
           let s = source.contentModificationDate, let e = existing.contentModificationDate, s <= e
         {
-          log("up to date: \(file.lastPathComponent)")
+          log("up to date: \(relative)")
           continue
         }
         let start = Date()
@@ -78,11 +104,11 @@ enum ModelSync {
           try? fm.removeItem(at: target)
           try fm.moveItem(at: partial, to: target)
           log(
-            "copied \(file.lastPathComponent): \((source?.fileSize ?? 0) / 1_048_576) MB in "
+            "copied \(relative): \((source?.fileSize ?? 0) / 1_048_576) MB in "
               + String(format: "%.0f s", Date().timeIntervalSince(start)))
         } catch {
           try? fm.removeItem(at: partial)
-          log("FAILED to copy \(file.lastPathComponent): \(error.localizedDescription)")
+          log("FAILED to copy \(relative): \(error.localizedDescription)")
         }
       }
     }

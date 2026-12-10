@@ -227,55 +227,81 @@ func qwen35LowerTriangles() -> Tensor<Float> {
 /// Token embedding table written by tools/convert_pipeline.py: int8 rows with fp32
 /// row scales, optionally ConvRot-256 rotated. Memory-mapped; rows looked up on CPU.
 final class Int8EmbeddingTable {
+  /// The table stored as blob `name` in a single-file model.
+  convenience init(blob name: String, in url: URL) throws {
+    try self.init(url: url, offset: ModelArchive.blob(name, in: url).offset)
+  }
+
   let vocab: Int
   let width: Int
-  private let data: Data
+  private let url: URL
   private let rotated: Bool
-  private let rowsOffset = 16
+  private let rowsOffset: Int
 
-  init(url: URL) throws {
-    data = try Data(contentsOf: url, options: .alwaysMapped)
-    guard data.count > 16, data.prefix(4) == Data("QEMB".utf8) else {
+  /// The table in its own file, or at `offset` inside a larger file (a single-file
+  /// model's blob, see ModelArchive). Only the header is read here and only the needed
+  /// rows on lookup: mapping a whole multi-GB file fails on iOS ("Cannot allocate memory").
+  init(url: URL, offset: Int = 0) throws {
+    self.url = url
+    let header = try Self.read(url, at: offset, count: 16)
+    guard header.prefix(4) == Data("QEMB".utf8) else {
       throw SafeTensorsFile.Failure.badHeader("not an embedding table")
     }
-    let header = data.withUnsafeBytes { raw in
+    let fields = header.withUnsafeBytes { raw in
       (
         raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self),
         raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self),
         raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
       )
     }
-    vocab = Int(header.0)
-    width = Int(header.1)
-    rotated = header.2 & 1 != 0
+    vocab = Int(fields.0)
+    width = Int(fields.1)
+    rotated = fields.2 & 1 != 0
+    rowsOffset = offset + 16
+  }
+
+  private static func read(_ url: URL, at offset: Int, count: Int) throws -> Data {
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    try handle.seek(toOffset: UInt64(offset))
+    guard let data = try handle.read(upToCount: count), data.count == count else {
+      throw SafeTensorsFile.Failure.badHeader("embedding table is truncated")
+    }
+    return data
   }
 
   /// Embeddings [tokens, width] in fp16.
-  func lookup(_ ids: [Int32]) -> Tensor<Float16> {
+  func lookup(_ ids: [Int32]) throws -> Tensor<Float16> {
     var out = Tensor<Float16>(.CPU, .WC(ids.count, width))
     let hadamard = rotated ? MOSSLayout.hadamard256Floats() : []
-    data.withUnsafeBytes { raw in
-      let rows = raw.baseAddress!.advanced(by: rowsOffset).assumingMemoryBound(to: Int8.self)
-      let scales = raw.baseAddress!.advanced(by: rowsOffset + vocab * width)
-      out.withUnsafeMutableBytes { outRaw in
-        let o = outRaw.bindMemory(to: Float16.self)
-        var row = [Float](repeating: 0, count: width)
-        for (t, id) in ids.enumerated() {
-          let index = min(max(Int(id), 0), vocab - 1)
-          let scale = scales.loadUnaligned(fromByteOffset: index * 4, as: Float.self)
-          for c in 0..<width { row[c] = Float(rows[index * width + c]) * scale }
-          if rotated {
-            // Stored rows are W·Hᵀ per 256-wide group; H is symmetric and orthonormal.
-            for g in stride(from: 0, to: width, by: 256) {
-              for j in 0..<256 {
-                var sum: Float = 0
-                for i in 0..<256 { sum += row[g + i] * hadamard[i * 256 + j] }
-                o[t * width + g + j] = Float16(sum)
-              }
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    try out.withUnsafeMutableBytes { outRaw in
+      let o = outRaw.bindMemory(to: Float16.self)
+      var row = [Float](repeating: 0, count: width)
+      for (t, id) in ids.enumerated() {
+        let index = min(max(Int(id), 0), vocab - 1)
+        try handle.seek(toOffset: UInt64(rowsOffset + vocab * width + index * 4))
+        let scale = (try handle.read(upToCount: 4) ?? Data(count: 4)).withUnsafeBytes {
+          $0.loadUnaligned(as: Float.self)
+        }
+        try handle.seek(toOffset: UInt64(rowsOffset + index * width))
+        let bytes = try handle.read(upToCount: width) ?? Data(count: width)
+        bytes.withUnsafeBytes { raw in
+          let q = raw.bindMemory(to: Int8.self)
+          for c in 0..<width { row[c] = Float(q[c]) * scale }
+        }
+        if rotated {
+          // Stored rows are W·Hᵀ per 256-wide group; H is symmetric and orthonormal.
+          for g in stride(from: 0, to: width, by: 256) {
+            for j in 0..<256 {
+              var sum: Float = 0
+              for i in 0..<256 { sum += row[g + i] * hadamard[i * 256 + j] }
+              o[t * width + g + j] = Float16(sum)
             }
-          } else {
-            for c in 0..<width { o[t * width + c] = Float16(row[c]) }
           }
+        } else {
+          for c in 0..<width { o[t * width + c] = Float16(row[c]) }
         }
       }
     }

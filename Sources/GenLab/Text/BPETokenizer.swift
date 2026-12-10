@@ -13,8 +13,9 @@ final class BPETokenizer {
   private let special: [String: Int32]
   private var cache: [String: [Int32]] = [:]
 
-  init(url: URL) throws {
-    let data = try Data(contentsOf: url)
+  convenience init(url: URL) throws { try self.init(data: Data(contentsOf: url)) }
+
+  init(data: Data) throws {
     guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
       let model = json["model"] as? [String: Any],
       let vocab = model["vocab"] as? [String: Int],

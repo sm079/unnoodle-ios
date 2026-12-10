@@ -11,13 +11,14 @@ final class UnigramTokenizer {
   private let unknownScore: Double
   private let endID: Int32?
 
-  init(url: URL) throws {
-    let data = try Data(contentsOf: url)
+  convenience init(url: URL) throws { try self.init(data: Data(contentsOf: url)) }
+
+  init(data: Data) throws {
     guard
       let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
       let model = json["model"] as? [String: Any],
       let vocab = model["vocab"] as? [[Any]]
-    else { throw PipelineError("\(url.lastPathComponent) is not a Unigram tokenizer.json") }
+    else { throw PipelineError("not a Unigram tokenizer.json") }
     var minScore = 0.0
     for (index, entry) in vocab.enumerated() {
       guard entry.count == 2, let piece = entry[0] as? String, let score = entry[1] as? Double
