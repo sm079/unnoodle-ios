@@ -1,10 +1,18 @@
 import SwiftUI
 import UIKit
 
+/// Text-to-image models the Generate screen offers.
+enum ImageModel: String, CaseIterable, Identifiable {
+  case moss = "MOSS"
+  case anima = "Anima"
+  var id: String { rawValue }
+}
+
 /// Main screen: prompt in, image out.
 struct GenerateView: View {
   @State private var prompt = "A red teapot on a wooden table beside a window, soft morning light."
   @State private var size = 768
+  @State private var model = ImageModel.moss
   @State private var running = false
   @State private var status = ""
   @State private var image: UIImage?
@@ -20,6 +28,11 @@ struct GenerateView: View {
             .lineLimit(3...8)
             .textFieldStyle(.roundedBorder)
             .disabled(running)
+          Picker("Model", selection: $model) {
+            ForEach(ImageModel.allCases) { Text($0.rawValue).tag($0) }
+          }
+          .pickerStyle(.segmented)
+          .disabled(running)
           Picker("Size", selection: $size) {
             Text("512").tag(512)
             Text("768").tag(768)
@@ -104,6 +117,7 @@ struct GenerateView: View {
     status = "Starting…"
     UIApplication.shared.isIdleTimerDisabled = true
     let request = MOSSPipeline.Request(prompt: prompt, size: size)
+    let model = model
     Task.detached(priority: .userInitiated) {
       let live = ReportStore.LiveReport(kind: "generate")
       live.append(DeviceInfo.summary())
@@ -115,7 +129,11 @@ struct GenerateView: View {
         Task { @MainActor in status = shown }
       }
       do {
-        let result = try MOSSPipeline.generate(request, log: log)
+        let result =
+          model == .anima
+          ? try AnimaPipeline.generate(
+            prompt: request.prompt, size: request.size, seed: request.seed, log: log)
+          : try MOSSPipeline.generate(request, log: log)
         let uiImage = UIImage(cgImage: result.image)
         await MainActor.run {
           image = uiImage
