@@ -121,3 +121,35 @@ class StoreWriter:
             size += os.path.getsize(self.data_path)
         return size
 
+
+
+def write_embedding_table(path, weight, convrot=False):
+    """Token embeddings as int8 rows with fp32 row scales, the raw file the app looks rows
+    up in: header "QEMB", u32 vocab, u32 width, u32 flags (bit 0: rows ConvRot-256
+    rotated), then the int8 rows, then the scales. `weight` is int8 with scales already
+    (a (q, scales) pair) or a float tensor that is quantized here."""
+    if isinstance(weight, tuple):
+        q, scales = weight
+    else:
+        w = weight.float().cpu()
+        scales = w.abs().amax(1).clamp(min=1e-12) / 127
+        q = (w / scales[:, None]).round().clamp(-127, 127).to(torch.int8)
+    vocab, width = q.shape
+    with open(path, "wb") as e:
+        e.write(b"QEMB" + struct.pack("<III", vocab, width, 1 if convrot else 0))
+        e.write(q.contiguous().cpu().numpy().tobytes())
+        e.write(scales.float().contiguous().cpu().numpy().astype("<f4").tobytes())
+    return vocab, width
+
+
+def interleave_head_rows(t, heads, head_dim, row_start=0):
+    """Rotary pairs (j, j + head_dim/2) of each head become adjacent rows (2j, 2j+1), so the
+    app can rotate with an interleaved cos/sin table. Works on weight rows or 1-D gains."""
+    t = t.clone()
+    half = head_dim // 2
+    for h in range(heads):
+        base = row_start + h * head_dim
+        block = t[base:base + head_dim].clone()
+        t[base:base + head_dim:2] = block[:half]
+        t[base + 1:base + head_dim:2] = block[half:]
+    return t

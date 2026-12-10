@@ -20,7 +20,6 @@ Parameter ids follow the app's graphs, where every model is named after its
 source tensor: "__<key>__[t-<name>-0-0]" (weight) and "-0-1" (bias).
 """
 import os
-import struct
 import sys
 import time
 
@@ -145,11 +144,7 @@ def text(src, out, embedding_out):
         scales = w.abs().amax(1).clamp(min=1e-12) / 127
         q = (w / scales[:, None]).round().clamp(-127, 127).to(torch.int8)
         flags = 0
-    vocab, width = q.shape
-    with open(embedding_out, "wb") as e:
-        e.write(b"QEMB" + struct.pack("<III", vocab, width, flags))
-        e.write(q.contiguous().numpy().tobytes())
-        e.write(scales.contiguous().numpy().astype("<f4").tobytes())
+    vocab, width = C.write_embedding_table(embedding_out, (q, scales), convrot=bool(flags))
     print(f"wrote {embedding_out}: {vocab} x {width} int8, convrot={bool(flags)}")
 
 
