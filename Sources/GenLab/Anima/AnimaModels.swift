@@ -64,7 +64,8 @@ func animaRotary(length: Int, headDim: Int, theta: Double) -> Tensor<Float16> {
 func AnimaTextEncoder(length: Int) -> Model {
   let embeddings = Input()
   let rotary = Input()
-  var x: Model.IO = embeddings
+  // The residual stream stays in fp32: Qwen3 has a few channels with very large values.
+  var x: Model.IO = embeddings.to(.Float32)
   for layer in 0..<AnimaConfig.teLayers {
     let p = "model.layers.\(layer)."
     let u = rmsNorm(x, p + "input_layernorm", channels: 1_024)
@@ -83,12 +84,12 @@ func AnimaTextEncoder(length: Int) -> Model {
     let attended = ScaledDotProductAttention(scale: 1 / Float(128).squareRoot(), isCausal: true)(
       q, k, v
     ).reshaped([length, 2_048])
-    x = x + dense(1_024, a + "o_proj")(attended)
+    x = x + dense(1_024, a + "o_proj")(attended).to(.Float32)
     let h = rmsNorm(x, p + "post_attention_layernorm", channels: 1_024)
     let gate = dense(3_072, p + "mlp.gate_proj")(h)
     let up = dense(3_072, p + "mlp.up_proj")(h)
     x = x + dense(1_024, p + "mlp.down_proj")(
-      (Swish()(gate.to(.Float32)) .* up.to(.Float32)).to(.Float16))
+      (Swish()(gate.to(.Float32)) .* up.to(.Float32)).to(.Float16)).to(.Float32)
   }
   return Model([embeddings, rotary], [rmsNorm(x, "model.norm", channels: 1_024)])
 }
@@ -167,7 +168,8 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
   let rotary = Input()
   let w = AnimaConfig.ditWidth
 
-  var x = dense(w, "x_embedder.proj.1")(patches)
+  // The residual stream stays in fp32: it outgrows fp16 for a few tokens in later blocks.
+  var x = dense(w, "x_embedder.proj.1")(patches).to(.Float32)
   let timeHidden = Swish()(dense(w, "t_embedder.1.linear_1")(time).to(.Float32)).to(.Float16)
   let adalnLoRA = dense(3 * w, "t_embedder.1.linear_2")(timeHidden)  // [1, 6144]
   let emb = rmsNorm(time, "t_embedding_norm", channels: w)
@@ -180,7 +182,7 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
     return (part(0), (1 + part(1).to(.Float32)).to(.Float16), part(2))
   }
   func layerNorm(_ x: Model.IO) -> Model.IO {
-    LayerNorm(epsilon: 1e-6, axis: [1], elementwiseAffine: false)(x.to(.Float32)).to(.Float16)
+    LayerNorm(epsilon: 1e-6, axis: [1], elementwiseAffine: false)(x).to(.Float16)
   }
   func attention(_ p: String, _ query: Model.IO, _ ctx: Model.IO, contextLength: Int, rope: Bool)
     -> Model.IO
@@ -206,19 +208,19 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
     let p = "blocks.\(block)."
     var (shift, scale, gate) = modulation(p + "adaln_modulation_self_attn")
     var n = layerNorm(x) .* scale + shift
-    x = x + attention(p + "self_attn.", n, n, contextLength: tokens, rope: true) .* gate
+    x = x + (attention(p + "self_attn.", n, n, contextLength: tokens, rope: true) .* gate).to(.Float32)
     (shift, scale, gate) = modulation(p + "adaln_modulation_cross_attn")
     n = layerNorm(x) .* scale + shift
     x =
       x
-      + attention(p + "cross_attn.", n, context, contextLength: AnimaConfig.contextLength, rope: false)
-      .* gate
+      + (attention(p + "cross_attn.", n, context, contextLength: AnimaConfig.contextLength, rope: false)
+        .* gate).to(.Float32)
     (shift, scale, gate) = modulation(p + "adaln_modulation_mlp")
     n = layerNorm(x) .* scale + shift
     let hidden = GELU()(dense(AnimaConfig.ditFFN, p + "mlp.layer1")(n).to(.Float32)).to(.Float16)
-    x = x + dense(w, p + "mlp.layer2")(hidden) .* gate
+    x = x + (dense(w, p + "mlp.layer2")(hidden) .* gate).to(.Float32)
   }
-  if hiddenOutput { return Model([patches, time, context, rotary], [x]) }
+  if hiddenOutput { return Model([patches, time, context, rotary], [x.to(.Float16)]) }
 
   let m =
     dense(2 * w, "final_layer.adaln_modulation.2")(

@@ -7,7 +7,7 @@ Writes, into <out dir>:
       <fmt> (streamed), embedders, time and modulation projections and the final layer fp16
   anima_adapter_f16.ckpt                      LLM adapter, graph "anima_adapter", fp16
   anima_adapter_embed_i8.bin                  adapter token embeddings (T5 vocabulary)
-  anima_qwen3_0.6b_<fmt>.ckpt (+ -tensordata)  text encoder, graph "anima_te"
+  anima_qwen3_0.6b_q8p.ckpt (+ -tensordata)   text encoder, graph "anima_te" (always q8p)
   anima_qwen3_embed_i8.bin                    text encoder token embeddings
   anima_vae_decoder_f16.ckpt                  VAE decoder for one frame, graph "anima_vae"
   anima_qwen_tokenizer.json, anima_t5_tokenizer.json
@@ -175,8 +175,10 @@ def main(anima_dir, vae_path, out_dir, fmt="i8x"):
     done("anima_adapter_f16.ckpt", convert_adapter(dit, os.path.join(out_dir, "anima_adapter_f16.ckpt")))
     write_embedding_table(os.path.join(out_dir, "anima_adapter_embed_i8.bin"),
                           dit.tensor("model.diffusion_model.llm_adapter.embed", "weight"))
-    name = f"anima_qwen3_0.6b_{fmt}.ckpt"
-    done(name, convert_te(te, os.path.join(out_dir, name), fmt))
+    # The text encoder stays q8p: int8 matmuls round activations, and Qwen3's outlier
+    # channels then lose too much (13.8% error on the final states with i8x).
+    name = "anima_qwen3_0.6b_q8p.ckpt"
+    done(name, convert_te(te, os.path.join(out_dir, name), "q8p"))
     write_embedding_table(os.path.join(out_dir, "anima_qwen3_embed_i8.bin"), te.tensor("model.embed_tokens", "weight"))
     done("anima_vae_decoder_f16.ckpt", convert_vae(vae, os.path.join(out_dir, "anima_vae_decoder_f16.ckpt")))
     for sub, name in (("tokenizer", "anima_qwen_tokenizer.json"), ("t5_tokenizer", "anima_t5_tokenizer.json")):

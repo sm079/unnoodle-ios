@@ -9,7 +9,8 @@ enum AnimaPipeline {
   static let ditStore = "anima_turbo_v1.2_i8x.ckpt"
   static let adapterStore = "anima_adapter_f16.ckpt"
   static let adapterEmbedding = "anima_adapter_embed_i8.bin"
-  static let textStore = "anima_qwen3_0.6b_i8x.ckpt"
+  // q8p, not i8x: int8 matmuls round activations, and Qwen3's outlier channels suffer.
+  static let textStore = "anima_qwen3_0.6b_q8p.ckpt"
   static let textEmbedding = "anima_qwen3_embed_i8.bin"
   static let vaeStore = "anima_vae_decoder_f16.ckpt"
   static let qwenTokenizerFile = "anima_qwen_tokenizer.json"
@@ -68,7 +69,7 @@ enum AnimaPipeline {
       ]
       let model = AnimaTextEncoder(length: ids.count)
       model.compile(inputs: inputs)
-      try store.read("anima_te", model: model, strict: true, codec: streamed)
+      try store.read("anima_te", model: model, strict: true, codec: [.jit, .q8p, .externalOnDemand])
       return model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self).rawValue
         .toCPU()
     }
