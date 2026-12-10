@@ -160,7 +160,7 @@ enum MOSSCheck {
       timestep: timestep)
   }
 
-  private static func randomInputs(graph: DynamicGraph, grid: Int, textLength: Int) -> Inputs {
+  static func randomInputs(graph: DynamicGraph, grid: Int, textLength: Int) -> Inputs {
     var latents = Tensor<Float16>(.CPU, .WC(grid * grid, 128))
     var context = Tensor<Float16>(.CPU, .WC(textLength, 4096))
     var rng = SystemRandomNumberGenerator()
