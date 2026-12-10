@@ -25,7 +25,28 @@ enum ModelFiles {
     let host = data.deletingLastPathComponent()
     return host.lastPathComponent == "Documents" ? host : nil
   }
-  static var mossStore: URL { directory.appendingPathComponent("moss_image_sft_q8p.ckpt") }
+  static var mossStore: URL { directory.appendingPathComponent(DiTWeights.q8p.fileName) }
+
+  /// How the DiT's block weights are stored, from tools/convert_moss.py.
+  enum DiTWeights: String, CaseIterable {
+    /// int8 rows with fp16 row scales: multiplied by int8 matmuls on the GPU.
+    case i8x
+    /// 8-bit palettized: decoded to fp16 before each matmul.
+    case q8p
+
+    var fileName: String { "moss_image_sft_\(rawValue).ckpt" }
+    var codec: DynamicGraph.Store.Codec {
+      self == .i8x ? [.jit, .i8x, .externalOnDemand] : [.jit, .q8p, .externalOnDemand]
+    }
+    var isPresent: Bool {
+      let store = directory.appendingPathComponent(fileName)
+      return FileManager.default.fileExists(atPath: store.path)
+        && FileManager.default.fileExists(atPath: externalData(for: store).path)
+    }
+  }
+
+  /// The DiT weights to use: i8x when it is in the models folder, else q8p.
+  static var ditWeights: DiTWeights { DiTWeights.i8x.isPresent ? .i8x : .q8p }
   /// Large weights live next to the store in `<store>-tensordata` and are streamed on demand.
   static func externalData(for store: URL) -> URL {
     URL(fileURLWithPath: store.path + "-tensordata")

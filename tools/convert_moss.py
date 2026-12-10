@@ -1,13 +1,19 @@
 """Convert a MOSS-Image transformer checkpoint into the app's s4nnc store, on a PC.
 
 Writes <out>.ckpt (SQLite, as s4nnc's DynamicGraph.Store) and <out>.ckpt-tensordata
-(external data), laid out exactly as s4nnc writes them with codec [.q8p, .externalData]:
+(external data), laid out exactly as s4nnc writes them with codec [.q8p or .i8x,
+.externalData]. The 2-D weights of the 42 blocks go to -tensordata at 16 KiB-aligned
+offsets, in one of two formats:
 
-  * 2-D weights of the 42 blocks: q8p, 8-bit palettized. Each run of 16,384 consecutive weights has a
-    256-entry fp16 codebook (fitted here by k-means on the GPU) and one uint8 index
-    per weight. The payload sits in -tensordata at a 16 KiB-aligned offset; the SQLite
-    row holds {u32 block size, pad, u64 offset, u64 length} with identifier
-    0x8a1e8b | 0x10000000.
+  * i8x (default): int8 per row with one fp16 scale per row, fitted as ccv's
+    ccv_nnc_quantize_8i_rowwise does (max/127, then up to 8 least-squares refits).
+    Payload: the int8 values padded to a multiple of 128, then the fp16 scales. The
+    SQLite row holds {u64 offset, u64 length} with identifier 0x8a1e9b | 0x10000000.
+    ccv multiplies these with int8 matmuls on the GPU's neural accelerators.
+  * q8p: 8-bit palettized. Each run of 16,384 consecutive weights has a 256-entry fp16
+    codebook (fitted here by k-means on the GPU) and one uint8 index per weight. The
+    SQLite row holds {u32 block size, pad, u64 offset, u64 length} with identifier
+    0x8a1e8b | 0x10000000. Decoded to fp16 before each matmul.
   * Everything else (embedders, time/modulation projections, biases, norm gains):
     plain fp16 in the SQLite row.
 
@@ -15,11 +21,12 @@ Parameter ids match the app's MOSSDiT graph, where every Dense/Parameter is name
 after its source tensor: "__dit__[t-<source>-0-0]" (weight) and "-0-1" (bias).
 q/k projection rows and q/k norm gains are permuted for interleaved rotary pairs.
 
-Source: a ComfyUI checkpoint with bf16 tensors and int8_tensorwise (+ ConvRot)
-quantized block projections.
+Source: the official diffusers transformer folder (bf16, sharded, separate q/k/v), or
+a ComfyUI checkpoint with bf16 tensors and int8_tensorwise (+ ConvRot) quantized
+block projections.
 
 Usage:
-  python convert_moss.py <source.safetensors> <out.ckpt>
+  python convert_moss.py <source folder or .safetensors> <out.ckpt> [i8x|q8p]
 """
 import json
 import math
@@ -39,6 +46,7 @@ CPU_MEMORY = 0x1
 FORMAT_NCHW, FORMAT_NHWC = 0x01, 0x02
 DTYPE_F16 = 0x20000
 Q8P_EXTERNAL = 0x8A1E8B | 0x1000_0000
+I8X_EXTERNAL = 0x8A1E9B | 0x1000_0000
 
 
 def bindings():
@@ -105,6 +113,30 @@ def interleave_rows(t, row_start, heads):
         t[base:base + d:2] = block[: d // 2]
         t[base + 1:base + d:2] = block[d // 2:]
     return t
+
+
+class DiffusersSource:
+    """The official transformer folder: sharded safetensors, q/k/v as separate tensors."""
+
+    def __init__(self, folder, device):
+        index = json.load(open(os.path.join(folder, "diffusion_pytorch_model.safetensors.index.json")))
+        self.files = {}
+        self.where = {}
+        for key, shard in index["weight_map"].items():
+            if shard not in self.files:
+                self.files[shard] = safe_open(os.path.join(folder, shard), framework="pt", device="cpu")
+            self.where[key] = self.files[shard]
+        self.device = device
+
+    def get(self, name):
+        return self.where[name].get_tensor(name).to(self.device, torch.float32)
+
+    def tensor(self, base, slot):
+        name = base + (".bias" if slot == "bias" else ".weight")
+        if name not in self.where and base.endswith(".proj.qkv"):
+            stem = base[: -len("qkv")]
+            return torch.cat([self.get(stem + part + ".weight") for part in "qkv"])
+        return self.get(name)
 
 
 class Source:
@@ -199,6 +231,31 @@ def dims_blob(dims):
 DTYPE_F32 = 0x04000
 
 
+def quantize_8i_rowwise(w, iterations=8):
+    """int8 rows and fp16 row scales as ccv_nnc_quantize_8i_rowwise (fp16 scales):
+    start from max|row| / 127, refit the scale by least squares up to 8 times, keep
+    the scale with the smallest squared error, round to nearest, clamp to ±127."""
+    w = w.double()
+    scale = (w.abs().amax(dim=1) / 127).to(torch.float16).double()
+    best = scale.clone()
+    best_sse = torch.full_like(scale, float("inf"))
+    for _ in range(iterations):
+        safe = torch.where(scale > 0, scale, torch.ones_like(scale))
+        q = torch.clamp(torch.round(w / safe[:, None]), -127, 127)
+        sse = ((w - q * scale[:, None]) ** 2).sum(dim=1)
+        better = (sse < best_sse) & (scale > 0)
+        best = torch.where(better, scale, best)
+        best_sse = torch.where(better, sse, best_sse)
+        num = (q * w).sum(dim=1)
+        den = (q * q).sum(dim=1)
+        scale = torch.where((den > 0) & (num > 0), num / den.clamp(min=1e-30), scale)
+        scale = scale.to(torch.float16).double()
+    safe = torch.where(best > 0, best, torch.ones_like(best))
+    q = torch.clamp(torch.round(w / safe[:, None]), -127, 127).to(torch.int8)
+    q[best <= 0] = 0
+    return q, best.to(torch.float16)
+
+
 class StoreWriter:
     """Writes an s4nnc DynamicGraph.Store: SQLite `tensors` rows plus a
     -tensordata file for q8p payloads."""
@@ -233,13 +290,33 @@ class StoreWriter:
         payload, decoded = kmeans_q8p(t16.reshape(-1))
         err = ((decoded.float() - t16.reshape(-1).float()).norm() / t16.float().norm()).item()
         self.worst = max(self.worst, (err, label or key))
+        offset = self._external(payload)
+        record = struct.pack("<IIQQ", BLOCK, 0, offset, len(payload))
+        self._insert((key, (Q8P_EXTERNAL << 32) | CPU_MEMORY, FORMAT_NCHW, DTYPE_F16,
+                      dims_blob((rows, cols)), record))
+
+    def _external(self, payload):
         if self.external is None:
             self.external = open(self.data_path, "wb")
         offset = (self.external.tell() + CHUNK - 1) // CHUNK * CHUNK
         self.external.seek(offset)
         self.external.write(payload)
-        record = struct.pack("<IIQQ", BLOCK, 0, offset, len(payload))
-        self._insert((key, (Q8P_EXTERNAL << 32) | CPU_MEMORY, FORMAT_NCHW, DTYPE_F16,
+        return offset
+
+    def i8x(self, key, tensor, label=""):
+        """2-D weight as int8 rows with fp16 row scales in the external data file."""
+        w = tensor.to(torch.float32).contiguous()
+        rows, cols = w.shape
+        q, scales = quantize_8i_rowwise(w)
+        decoded = q.float() * scales.float()[:, None]
+        err = ((decoded - w).norm() / w.norm()).item()
+        self.worst = max(self.worst, (err, label or key))
+        count = rows * cols
+        values = q.cpu().numpy().tobytes()
+        payload = values + bytes(((count + 127) & -128) - count) + scales.cpu().numpy().tobytes()
+        offset = self._external(payload)
+        record = struct.pack("<QQ", offset, len(payload))
+        self._insert((key, (I8X_EXTERNAL << 32) | CPU_MEMORY, FORMAT_NCHW, DTYPE_F16,
                       dims_blob((rows, cols)), record))
 
     def close(self):
@@ -253,9 +330,10 @@ class StoreWriter:
         return size
 
 
-def main(src, out):
+def main(src, out, fmt="i8x"):
+    assert fmt in ("i8x", "q8p"), fmt
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    source = Source(src, device)
+    source = DiffusersSource(src, device) if os.path.isdir(src) else Source(src, device)
     store = StoreWriter(out)
     items = bindings()
     start = time.time()
@@ -272,7 +350,7 @@ def main(src, out):
         if slot == "weight" and base.startswith("layers."):
             # Block projections (93% of the weights) as q8p. The embedders, time and
             # modulation projections have extreme outliers and stay fp16.
-            store.q8p(key, t, label=base)
+            (store.i8x if fmt == "i8x" else store.q8p)(key, t, label=base)
         elif slot == "weight":
             store.plain(key, t, tuple(t.shape))
         elif slot == "bias":
@@ -283,13 +361,13 @@ def main(src, out):
             store.plain(key, t, (1, t.numel()), fmt=FORMAT_NHWC)
         if base.startswith("layers.") and base.endswith("ffn_down") or i == len(items) - 1:
             print(f"{i + 1}/{len(items)} tensors, {time.time() - start:.0f} s, "
-                  f"worst q8p rel.err so far {store.worst[0]:.4f} ({store.worst[1]})", flush=True)
+                  f"worst {fmt} rel.err so far {store.worst[0]:.4f} ({store.worst[1]})", flush=True)
     size = store.close()
     print(f"wrote {out} (+ -tensordata), {size / 2**20:.0f} MB, {len(items)} tensors, "
           f"{time.time() - start:.0f} s")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 3:
+    if len(sys.argv) not in (3, 4):
         sys.exit(__doc__)
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:])
