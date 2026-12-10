@@ -1,22 +1,10 @@
 import Foundation
 import NNC
 
-// Streaming timers added to ccv by patches/ccv/0003 (not exported through NNC).
-@_silgen_name("ccv_nnc_mps_stream_stats")
-private func ccv_nnc_mps_stream_stats(
-  _ readSeconds: UnsafeMutablePointer<Double>, _ wrapSeconds: UnsafeMutablePointer<Double>,
-  _ bytes: UnsafeMutablePointer<UInt64>, _ count: UnsafeMutablePointer<UInt64>, _ reset: Int32)
-@_silgen_name("ccv_nnc_mps_set_stream_mode")
-private func ccv_nnc_mps_set_stream_mode(_ mode: Int32)
-
-/// Where generation time goes: storage read speed, then DiT compute per block with
-/// weights held in memory as fp16 or q8p, streamed from storage, and with the LoRA.
+/// Where generation time goes: storage read speed, then the text encoder and DiT steps
+/// for each way of streaming weights, with the time spent waiting on reads.
+/// `blockCompute` times DiT block options.
 enum SpeedCheck {
-  enum StreamMode: Int32 {
-    case mmap = 0
-    case pread = 1
-  }
-
   /// Streaming totals since the last call, as one report line.
   static func streamStats() -> String {
     var read = 0.0
@@ -104,13 +92,15 @@ enum SpeedCheck {
     }
   }
 
-  /// Text encoder and 3 DiT steps at 1024x1024 with weights streamed by mmap and by pread.
+  /// Text encoder and 3 DiT steps at 1024x1024 for each way of streaming weights.
   static func streaming(log: @escaping (String) -> Void) throws {
     let prompt = "A red teapot on a wooden table beside a window, soft morning light."
-    for mode in [StreamMode.mmap, .pread] {
-      ccv_nnc_mps_set_stream_mode(mode.rawValue)
+    let chosen = EngineSettings.streamMode
+    defer { EngineSettings.streamMode = chosen }
+    for mode in [EngineSettings.StreamMode.prefetch, .pread] {
+      EngineSettings.streamMode = mode
       log("")
-      log("== Weights streamed with \(mode), read-ahead on")
+      log("== Weights streamed with \(mode)\(mode == .mmap ? ", read-ahead on" : "")")
       _ = streamStats()
       let t0 = Date()
       let context = try autoreleasepool { try MOSSPipeline.encode(prompt: prompt) { _ in } }
@@ -139,7 +129,6 @@ enum SpeedCheck {
       return
     }
     let ditData = MOSSPipeline.path(MOSSPipeline.ditStore + "-tensordata").path
-    defer { ccv_nnc_mps_set_stream_mode(StreamMode.mmap.rawValue) }
     do {
       log("")
       log("== Storage read speed (DiT weights file, first 2 GB)")
@@ -149,7 +138,6 @@ enum SpeedCheck {
       }
 
       try streaming(log: log)
-      try blockCompute(log: log)
     } catch {
       log("FAILED: \(error)")
     }

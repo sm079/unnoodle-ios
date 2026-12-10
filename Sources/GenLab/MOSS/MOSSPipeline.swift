@@ -75,7 +75,7 @@ enum MOSSPipeline {
   }
 
   /// Encodes the prompt with Qwen3.5: hidden states [tokens, 4096] on the CPU.
-  static func encode(prompt: String, warm: Bool = true, log: (String) -> Void) throws
+  static func encode(prompt: String, warm: Bool = EngineSettings.streamMode == .mmap, log: (String) -> Void) throws
     -> Tensor<Float16>
   {
     let ids = try tokenizer().mossPrompt(prompt)
@@ -83,7 +83,7 @@ enum MOSSPipeline {
     return try encode(embeddings: embeddings, warm: warm, log: log)
   }
 
-  static func encode(embeddings: Tensor<Float16>, warm: Bool = true, log: (String) -> Void) throws
+  static func encode(embeddings: Tensor<Float16>, warm: Bool = EngineSettings.streamMode == .mmap, log: (String) -> Void) throws
     -> Tensor<Float16>
   {
     let warmer = warm ? FileWarmer(path: path(textData).path) : nil
@@ -122,7 +122,7 @@ enum MOSSPipeline {
 
   /// Samples latents [pixels, 128] with the DiT (+ LoRA if present).
   static func sample(
-    context: Tensor<Float16>, request: Request, useLoRA: Bool, warm: Bool = true,
+    context: Tensor<Float16>, request: Request, useLoRA: Bool, warm: Bool = EngineSettings.streamMode == .mmap,
     log: (String) -> Void
   ) throws -> Tensor<Float16> {
     let warmer = warm ? FileWarmer(path: path(ditStore + "-tensordata").path) : nil
