@@ -175,11 +175,12 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
   let emb = rmsNorm(time, "t_embedding_norm", channels: w)
   let embActivated = Swish()(emb.to(.Float32)).to(.Float16)
 
-  /// (shift, scale + 1, gate) for one modulation, each [1, 2048].
+  /// (shift, scale + 1, gate) for one modulation, each [1, 2048]; the gate in fp32,
+  /// because gate x block output reaches ~250,000 from block 12 on (fp16 tops at 65,504).
   func modulation(_ p: String) -> (Model.IO, Model.IO, Model.IO) {
     let m = dense(3 * w, p + ".2")(dense(256, p + ".1")(embActivated)) + adalnLoRA
     func part(_ i: Int) -> Model.IO { m.reshaped([1, w], offset: [0, i * w], strides: [3 * w, 1]) }
-    return (part(0), (1 + part(1).to(.Float32)).to(.Float16), part(2))
+    return (part(0), (1 + part(1).to(.Float32)).to(.Float16), part(2).to(.Float32))
   }
   func layerNorm(_ x: Model.IO) -> Model.IO {
     LayerNorm(epsilon: 1e-6, axis: [1], elementwiseAffine: false)(x).to(.Float16)
@@ -208,17 +209,17 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
     let p = "blocks.\(block)."
     var (shift, scale, gate) = modulation(p + "adaln_modulation_self_attn")
     var n = layerNorm(x) .* scale + shift
-    x = x + (attention(p + "self_attn.", n, n, contextLength: tokens, rope: true) .* gate).to(.Float32)
+    x = x + attention(p + "self_attn.", n, n, contextLength: tokens, rope: true).to(.Float32) .* gate
     (shift, scale, gate) = modulation(p + "adaln_modulation_cross_attn")
     n = layerNorm(x) .* scale + shift
     x =
       x
-      + (attention(p + "cross_attn.", n, context, contextLength: AnimaConfig.contextLength, rope: false)
-        .* gate).to(.Float32)
+      + attention(p + "cross_attn.", n, context, contextLength: AnimaConfig.contextLength, rope: false)
+      .to(.Float32) .* gate
     (shift, scale, gate) = modulation(p + "adaln_modulation_mlp")
     n = layerNorm(x) .* scale + shift
     let hidden = GELU()(dense(AnimaConfig.ditFFN, p + "mlp.layer1")(n).to(.Float32)).to(.Float16)
-    x = x + (dense(w, p + "mlp.layer2")(hidden) .* gate).to(.Float32)
+    x = x + dense(w, p + "mlp.layer2")(hidden).to(.Float32) .* gate
   }
   if hiddenOutput { return Model([patches, time, context, rotary], [x.to(.Float16)]) }
 
