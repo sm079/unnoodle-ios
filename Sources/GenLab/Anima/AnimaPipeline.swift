@@ -6,14 +6,14 @@ import NNC
 /// DiT, sampled with Euler on the "simple" schedule (shift 3) -> Qwen-Image VAE decoder.
 /// Each stage loads its weights and releases them when done.
 enum AnimaPipeline {
-  static let ditStore = "anima_turbo_v1.2_i8x.ckpt"
+  static let ditStore = "unet/anima_turbo_v1.2_i8x.ckpt"
   /// The LLM adapter lives in the DiT's file (graph "anima_adapter", blob "adapter_embedding").
   static var adapterStore: String { ditStore }
   // q8p, not i8x: int8 matmuls round activations, and Qwen3's outlier channels suffer.
-  static let textStore = "anima_qwen3_0.6b_q8p.ckpt"
+  static let textStore = "te/anima_qwen3_0.6b_q8p.ckpt"
   /// The text encoder's file also holds the "embedding" table and both tokenizers
   /// ("tokenizer" for Qwen3, "t5_tokenizer" for the adapter's T5 ids).
-  static let vaeStore = "anima_vae_f16.ckpt"
+  static let vaeStore = "vae/anima_vae_f16.ckpt"
   static let referenceFile = "anima-reference.safetensors"
   static let streamed: DynamicGraph.Store.Codec = [.jit, .i8x, .externalOnDemand]
 

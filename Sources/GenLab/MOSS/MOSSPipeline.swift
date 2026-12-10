@@ -22,16 +22,16 @@ enum MOSSPipeline {
   }
 
   static var ditStore: String { ModelFiles.ditWeights.fileName }
-  static let loraStore = "moss_image_4step_lora_f16.ckpt"
+  static let loraStore = "loras/moss_image_4step_lora_f16.ckpt"
   /// Single file (tools/repack_models.py): weights, the "embedding" table and the "tokenizer".
-  static let textStore = "qwen3.5_9b_q8p.ckpt"
+  static let textStore = "te/qwen3.5_9b_q8p.ckpt"
   /// FLUX.2 VAE, encoder and decoder in one store.
-  static let vaeStore = "flux2_vae_f16.ckpt"
+  static let vaeStore = "vae/flux2_vae_f16.ckpt"
   static let encoderStore = vaeStore
   /// Moss-Image-Edit's LoRA; stacked on the 4-step LoRA at load.
-  static let editLoRAStore = "moss_image_edit_lora_f16.ckpt"
+  static let editLoRAStore = "loras/moss_image_edit_lora_f16.ckpt"
   /// MOSS AnyPaint's LoRA (rank 32); stacked on the 4-step LoRA at load.
-  static let anyPaintLoRAStore = "moss_anypaint_lora_f16.ckpt"
+  static let anyPaintLoRAStore = "loras/moss_anypaint_lora_f16.ckpt"
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
 

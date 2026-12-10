@@ -34,7 +34,7 @@ enum ModelFiles {
     /// 8-bit palettized: decoded to fp16 before each matmul.
     case q8p
 
-    var fileName: String { "moss_image_sft_\(rawValue).ckpt" }
+    var fileName: String { "unet/moss_image_sft_\(rawValue).ckpt" }
     var codec: DynamicGraph.Store.Codec {
       self == .i8x ? [.jit, .i8x, .externalOnDemand] : [.jit, .q8p, .externalOnDemand]
     }
@@ -199,7 +199,7 @@ final class MOSSImporter {
 
   func run() throws {
     try FileManager.default.createDirectory(
-      at: ModelFiles.directory, withIntermediateDirectories: true)
+      at: ModelFiles.mossStore.deletingLastPathComponent(), withIntermediateDirectories: true)
     // The earlier Q6_K per-layer store is replaced by this format; free its space.
     try? FileManager.default.removeItem(at: ModelFiles.directory.appendingPathComponent("moss-image.sqlite3"))
     let partial = ModelFiles.mossStore.appendingPathExtension("partial")
