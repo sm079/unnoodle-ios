@@ -6,14 +6,18 @@ import UIKit
 struct EditExample: Identifiable {
   let file: String
   let instruction: String
+  /// A fixed region for testing regional edits (normalized, origin top left).
+  let region: CGRect
   var id: String { file }
 
   static let all = [
     EditExample(
-      file: "teapot", instruction: "Change the teapot to glossy blue ceramic. Keep everything else unchanged."),
+      file: "teapot", instruction: "Change the teapot to glossy blue ceramic. Keep everything else unchanged.",
+      region: CGRect(x: 0.16, y: 0.30, width: 0.76, height: 0.52)),
     EditExample(
       file: "bookshop",
-      instruction: "Make the sleeping cat orange. Keep the sign, the books and the window unchanged."),
+      instruction: "Make the sleeping cat orange. Keep the sign, the books and the window unchanged.",
+      region: CGRect(x: 0.40, y: 0.54, width: 0.60, height: 0.30)),
   ]
 
   var image: UIImage? {
@@ -39,6 +43,9 @@ struct GenerateView: View {
   @State private var photoItem: PhotosPickerItem?
   // While testing edits, start with the first built-in example.
   @State private var photo: UIImage? = EditExample.all.first?.image
+  /// The selected example's fixed region; nil for a picked photo (no mask editor yet).
+  @State private var region: CGRect? = EditExample.all.first?.region
+  @State private var regional = true
   private var editing: Bool { model == .moss && photo != nil }
   @State private var running = false
   @State private var status = ""
@@ -71,15 +78,32 @@ struct GenerateView: View {
                   .resizable()
                   .scaledToFill()
                   .frame(width: 44, height: 44)
+                  .overlay(alignment: .topLeading) {
+                    if let region, regional {
+                      Rectangle()
+                        .stroke(Color.yellow, lineWidth: 1.5)
+                        .frame(width: 44 * region.width, height: 44 * region.height)
+                        .offset(x: 44 * region.minX, y: 44 * region.minY)
+                    }
+                  }
                   .clipShape(RoundedRectangle(cornerRadius: 6))
                 Button("Remove", role: .destructive) {
                   self.photo = nil
                   photoItem = nil
+                  region = nil
                 }
                 .disabled(running)
               }
             }
-            .onChange(of: photoItem) { _, item in loadPhoto(item) }
+            .onChange(of: photoItem) { _, item in
+              region = nil
+              loadPhoto(item)
+            }
+            if photo != nil, region != nil {
+              Toggle("Only change the marked area", isOn: $regional)
+                .font(.footnote)
+                .disabled(running)
+            }
             HStack(spacing: 8) {
               Text("Examples").font(.footnote).foregroundStyle(.secondary)
               ForEach(EditExample.all) { example in
@@ -87,6 +111,7 @@ struct GenerateView: View {
                   photo = example.image
                   photoItem = nil
                   prompt = example.instruction
+                  region = example.region
                 } label: {
                   if let image = example.image {
                     Image(uiImage: image)
@@ -205,6 +230,7 @@ struct GenerateView: View {
     let request = MOSSPipeline.Request(prompt: prompt, size: size)
     let model = model
     let source = editing ? photo?.cgImage : nil
+    let editRegion = regional ? region : nil
     Task.detached(priority: .userInitiated) {
       let live = ReportStore.LiveReport(kind: "generate")
       live.append(DeviceInfo.summary())
@@ -219,7 +245,8 @@ struct GenerateView: View {
         let result =
           source != nil
           ? try MOSSPipeline.edit(
-            image: source!, prompt: request.prompt, size: request.size, seed: request.seed, log: log)
+            image: source!, prompt: request.prompt, size: request.size, seed: request.seed,
+            region: editRegion, log: log)
           : model == .anima
           ? try AnimaPipeline.generate(
             prompt: request.prompt, size: request.size, seed: request.seed, log: log)
