@@ -1,8 +1,8 @@
 diff --git a/lib/nnc/ccv_nnc.h b/lib/nnc/ccv_nnc.h
-index 1c6dcacd..4a68ef59 100644
+index 1c6dcacd..805692ec 100644
 --- a/lib/nnc/ccv_nnc.h
 +++ b/lib/nnc/ccv_nnc.h
-@@ -67,6 +67,18 @@ void ccv_nnc_disable_flag(uint64_t flag);
+@@ -67,6 +67,23 @@ void ccv_nnc_disable_flag(uint64_t flag);
   * Get system-wide specific flag to check.
   */
  uint64_t ccv_nnc_flags(void);
@@ -18,14 +18,19 @@ index 1c6dcacd..4a68ef59 100644
 + * bytes after each slice on a background thread so the next weight is ready.
 + */
 +void ccv_nnc_mps_set_stream_mode(const int mode);
++/**
++ * The file offsets and sizes of on-demand weights in the order they were brought in
++ * since the last call (Metal only; up to 4096 entries). Returns how many were copied.
++ */
++int ccv_nnc_mps_stream_trace(uint64_t* const offsets, uint64_t* const sizes, const int capacity);
  
  /** @} */
  
 diff --git a/lib/nnc/mps/ccv_nnc_mps.m b/lib/nnc/mps/ccv_nnc_mps.m
-index 51988949..97839b1d 100644
+index 51988949..22afc31d 100644
 --- a/lib/nnc/mps/ccv_nnc_mps.m
 +++ b/lib/nnc/mps/ccv_nnc_mps.m
-@@ -17,6 +17,37 @@
+@@ -17,6 +17,66 @@
  #import <sys/utsname.h>
  #import <sys/mman.h>
  #import <mach/vm_page_size.h>
@@ -56,6 +61,35 @@ index 51988949..97839b1d 100644
 +	*count = reset ? atomic_exchange(&_ccv_nnc_mps_stream_count, 0) : atomic_load(&_ccv_nnc_mps_stream_count);
 +}
 +
++#define CCV_NNC_MPS_STREAM_TRACE_CAPACITY 4096
++static os_unfair_lock _ccv_nnc_mps_stream_trace_lock = OS_UNFAIR_LOCK_INIT;
++static uint64_t _ccv_nnc_mps_stream_trace_offsets[CCV_NNC_MPS_STREAM_TRACE_CAPACITY];
++static uint64_t _ccv_nnc_mps_stream_trace_sizes[CCV_NNC_MPS_STREAM_TRACE_CAPACITY];
++static int _ccv_nnc_mps_stream_trace_count = 0;
++
++static void _ccv_nnc_mps_stream_trace_add(const uint64_t offset, const uint64_t size)
++{
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_trace_lock);
++	if (_ccv_nnc_mps_stream_trace_count < CCV_NNC_MPS_STREAM_TRACE_CAPACITY)
++	{
++		_ccv_nnc_mps_stream_trace_offsets[_ccv_nnc_mps_stream_trace_count] = offset;
++		_ccv_nnc_mps_stream_trace_sizes[_ccv_nnc_mps_stream_trace_count] = size;
++		++_ccv_nnc_mps_stream_trace_count;
++	}
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_trace_lock);
++}
++
++int ccv_nnc_mps_stream_trace(uint64_t* const offsets, uint64_t* const sizes, const int capacity)
++{
++	os_unfair_lock_lock(&_ccv_nnc_mps_stream_trace_lock);
++	const int count = ccv_min(capacity, _ccv_nnc_mps_stream_trace_count);
++	memcpy(offsets, _ccv_nnc_mps_stream_trace_offsets, sizeof(uint64_t) * count);
++	memcpy(sizes, _ccv_nnc_mps_stream_trace_sizes, sizeof(uint64_t) * count);
++	_ccv_nnc_mps_stream_trace_count = 0;
++	os_unfair_lock_unlock(&_ccv_nnc_mps_stream_trace_lock);
++	return count;
++}
++
 +void ccv_nnc_mps_set_stream_mode(const int mode)
 +{
 +	atomic_store(&_ccv_nnc_mps_stream_mode, mode);
@@ -63,7 +97,7 @@ index 51988949..97839b1d 100644
  
  id<MTLDevice> ccv_nnc_default_device(void)
  {
-@@ -655,20 +686,170 @@ int mpunpinmemory(void* const ptr)
+@@ -655,20 +715,171 @@ int mpunpinmemory(void* const ptr)
  	return status;
  }
  
@@ -198,6 +232,7 @@ index 51988949..97839b1d 100644
  		off_t offset = (off_t)fileBackedBuffer.offset;
 +		atomic_fetch_add(&_ccv_nnc_mps_stream_bytes, size);
 +		atomic_fetch_add(&_ccv_nnc_mps_stream_count, 1);
++		_ccv_nnc_mps_stream_trace_add((uint64_t)offset, (uint64_t)size);
 +		if (atomic_load(&_ccv_nnc_mps_stream_mode) >= 1)
 +		{
 +			// Read the slice with large sequential reads instead of page faults.
@@ -234,7 +269,7 @@ index 51988949..97839b1d 100644
  		if (ccv_nnc_flags() & CCV_NNC_DISABLE_MMAP_MTL_BUFFER)
  		{
  #ifdef __x86_64__
-@@ -681,6 +862,8 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+@@ -681,6 +892,8 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
  			obj = [[ccv_nnc_default_device() newBufferWithBytesNoCopy:bufptr length:size options:MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared deallocator:^(void *ptr, NSUInteger len) {
  				munmap(ptr, len);
  			}] autorelease];

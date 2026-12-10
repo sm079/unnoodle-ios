@@ -101,9 +101,15 @@ enum SpeedCheck {
       log("")
       log("== Weights streamed with \(mode)\(mode == .mmap ? ", read-ahead on" : "")")
       _ = streamStats()
+      _ = readOrder()
+      var stages: [String] = []
       let t0 = Date()
-      let context = try autoreleasepool { try MOSSPipeline.encode(prompt: prompt) { _ in } }
+      let context = try autoreleasepool {
+        try MOSSPipeline.encode(prompt: prompt) { if $0.hasPrefix("text stage") { stages.append($0) } }
+      }
       log(String(format: "text encoder %.1f s, ", Date().timeIntervalSince(t0)) + streamStats())
+      for stage in stages { log("  \(stage)") }
+      if mode == .pread { log("  " + readOrder()) }
       var steps: [String] = []
       let request = MOSSPipeline.Request(prompt: prompt, size: 1024, steps: 3, seed: 1)
       let t1 = Date()
@@ -116,6 +122,21 @@ enum SpeedCheck {
       for step in steps { log("  \(step)") }
       log("  footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())")
     }
+  }
+
+  /// The order weights were read in since the last call, as each read's position in
+  /// file order (0 = first weight in the file), and how often a read went backwards.
+  static func readOrder() -> String {
+    var offsets = [UInt64](repeating: 0, count: 4_096)
+    var sizes = [UInt64](repeating: 0, count: 4_096)
+    let count = Int(ccv_nnc_mps_stream_trace(&offsets, &sizes, 4_096))
+    let reads = Array(offsets.prefix(count))
+    let rank = Dictionary(
+      Set(reads).sorted().enumerated().map { ($0.element, $0.offset) }, uniquingKeysWith: { a, _ in a })
+    let order = reads.map { rank[$0]! }
+    let backwards = zip(order, order.dropFirst()).filter { $1 < $0 }.count
+    return "read order (\(count) reads, \(backwards) backwards): "
+      + order.map(String.init).joined(separator: " ")
   }
 
   static func run(log: @escaping (String) -> Void) {

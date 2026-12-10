@@ -8,6 +8,10 @@ func ccv_nnc_mps_stream_stats(
   _ bytes: UnsafeMutablePointer<UInt64>, _ count: UnsafeMutablePointer<UInt64>, _ reset: Int32)
 @_silgen_name("ccv_nnc_mps_set_stream_mode")
 func ccv_nnc_mps_set_stream_mode(_ mode: Int32)
+@_silgen_name("ccv_nnc_mps_stream_trace")
+func ccv_nnc_mps_stream_trace(
+  _ offsets: UnsafeMutablePointer<UInt64>, _ sizes: UnsafeMutablePointer<UInt64>, _ capacity: Int32
+) -> Int32
 
 /// Engine flags, following what Draw Things ships: the Neural Engine + GPU hybrid
 /// matmul is used only on Apple9 GPUs (A17 Pro / M3 / M4). On Apple10 (A19 / M5),

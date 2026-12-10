@@ -78,8 +78,10 @@ enum MOSSPipeline {
   static func encode(prompt: String, warm: Bool = false, log: (String) -> Void) throws
     -> Tensor<Float16>
   {
+    let t0 = Date()
     let ids = try tokenizer().mossPrompt(prompt)
     let embeddings = try Int8EmbeddingTable(url: path(embeddingFile)).lookup(ids)
+    log(String(format: "text stage: tokenize + embed %.2f s", Date().timeIntervalSince(t0)))
     return try encode(embeddings: embeddings, warm: warm, log: log)
   }
 
@@ -93,6 +95,7 @@ enum MOSSPipeline {
     let length = embeddings.shape[0]
     var hidden: Tensor<Float16>?
     var failure: Error?
+    var stageLog = ""
     let graph = DynamicGraph()
     graph.withNoGrad {
       graph.openStore(
@@ -106,17 +109,26 @@ enum MOSSPipeline {
             graph.variable(Tensor<Float16>(Array(repeating: 0, count: 3 * 8_192), .CPU, .NHWC(1, 3, 1, 8_192)).toGPU(0)),
             graph.variable(qwen35LowerTriangles().toGPU(0)),
           ]
+          var t = Date()
           let model = Qwen35TextEncoder(length: length)
           model.compile(inputs: inputs)
+          let compile = Date().timeIntervalSince(t)
+          t = Date()
           try store.read("text", model: model, strict: true, codec: [.jit, .q8p, .externalOnDemand])
+          let load = Date().timeIntervalSince(t)
+          t = Date()
           let output = model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self)
           hidden = output.rawValue.toCPU()
+          stageLog = String(
+            format: "text stage: build + compile %.2f s, load %.2f s, forward %.2f s", compile, load,
+            Date().timeIntervalSince(t))
         } catch {
           failure = error
         }
       }
     }
     if let failure { throw failure }
+    log(stageLog)
     log("text: \(length) tokens")
     return hidden!
   }
