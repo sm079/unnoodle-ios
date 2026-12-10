@@ -235,6 +235,9 @@ enum MOSSPipeline {
               log("reference: LoRA loaded, footprint \(DeviceInfo.footprintMB()) MB")
               let kv = Array(model(inputs: inputs[0], Array(inputs.dropFirst())).dropLast())
               log("reference: keys and values computed, footprint \(DeviceInfo.footprintMB()) MB")
+              // Reading results back waits for the GPU. It must finish before this model,
+              // and the LoRA weights it holds, are released at the end of this scope:
+              // without the wait the first on-device edit decoded to a white image.
               log("reference latents: " + Parity.stats(reference.latents))
               for index in [0, 1, kv.count - 2, kv.count - 1] {
                 let t = DynamicGraph.Tensor<Float16>(kv[index]).rawValue.toCPU()
