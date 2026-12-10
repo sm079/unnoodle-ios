@@ -451,8 +451,13 @@ enum MOSSPipeline {
     t = Date()
     let encoded = try autoreleasepool { try encodeImage(image, width: reference.width, height: reference.height) }
     log(String(format: "image encoder: %.1f s", Date().timeIntervalSince(t)))
+    // Regional edits: the whole image is edited and the original pasted back outside the
+    // region (below). Keeping the region's surroundings in the latents as well (as
+    // ComfyUI's noise mask does) broke 4-step edits: at the first step (sigma 1) the kept
+    // cells are pure noise, so the model lays out a new scene inside the region that does
+    // not line up with its surroundings. The edit LoRA keeps the layout on its own.
     var keep: Keep?
-    if let region {
+    if let region, useLatentKeep {
       t = Date()
       let source = try autoreleasepool { try encodeImage(image, width: output.width, height: output.height) }
       let mask = keepMask(region: region, gridHeight: output.height / 16, gridWidth: output.width / 16)
@@ -474,13 +479,19 @@ enum MOSSPipeline {
     var result = try autoreleasepool {
       try decode(latents: latents, gridHeight: output.height / 16, gridWidth: output.width / 16)
     }
-    if let region { result = try composite(result, over: image, region: region) }
+    if let region {
+      result = try composite(result, over: image, region: region)
+      log("region \(region.minX),\(region.minY) to \(region.maxX),\(region.maxY): edited image kept inside, original pasted outside")
+    }
     log(String(format: "decode: %.1f s", Date().timeIntervalSince(t)))
     let file = try save(result)
     let seconds = Date().timeIntervalSince(start)
     log(String(format: "total: %.1f s, footprint %d MB", seconds, DeviceInfo.footprintMB()))
     return Result(image: result, file: file, seconds: seconds)
   }
+
+  /// Whether regional edits also hold the latents outside the region (off: see `edit`).
+  static var useLatentKeep = false
 
   /// Per latent cell (16x16 pixels), true when the cell is kept: it does not touch the
   /// region (normalized 0-1, origin top left). A cell is regenerated if any of its
