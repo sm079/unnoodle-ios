@@ -1,0 +1,117 @@
+diff --git a/lib/nnc/ccv_nnc.h b/lib/nnc/ccv_nnc.h
+index 1c6dcacd..1b6909c9 100644
+--- a/lib/nnc/ccv_nnc.h
++++ b/lib/nnc/ccv_nnc.h
+@@ -67,6 +67,17 @@ void ccv_nnc_disable_flag(uint64_t flag);
+  * Get system-wide specific flag to check.
+  */
+ uint64_t ccv_nnc_flags(void);
++/**
++ * Totals for weights streamed from file on demand (Metal only): seconds spent mapping
++ * or reading them, seconds spent wrapping them as Metal buffers, bytes and tensors.
++ * Pass reset to zero the totals after reading them.
++ */
++void ccv_nnc_mps_stream_stats(double* const read_seconds, double* const wrap_seconds, uint64_t* const bytes, uint64_t* const count, const int reset);
++/**
++ * How on-demand weights are brought in (Metal only). 0: memory-map the tensor's slice
++ * (default). 1: read it with pread into anonymous memory first.
++ */
++void ccv_nnc_mps_set_stream_mode(const int mode);
+ 
+ /** @} */
+ 
+diff --git a/lib/nnc/mps/ccv_nnc_mps.m b/lib/nnc/mps/ccv_nnc_mps.m
+index 51988949..49f2072a 100644
+--- a/lib/nnc/mps/ccv_nnc_mps.m
++++ b/lib/nnc/mps/ccv_nnc_mps.m
+@@ -17,6 +17,37 @@
+ #import <sys/utsname.h>
+ #import <sys/mman.h>
+ #import <mach/vm_page_size.h>
++#import <mach/mach.h>
++#import <mach/mach_time.h>
++#import <stdatomic.h>
++#import <unistd.h>
++
++static _Atomic uint64_t _ccv_nnc_mps_stream_read_ticks = 0;
++static _Atomic uint64_t _ccv_nnc_mps_stream_wrap_ticks = 0;
++static _Atomic uint64_t _ccv_nnc_mps_stream_bytes = 0;
++static _Atomic uint64_t _ccv_nnc_mps_stream_count = 0;
++static _Atomic int _ccv_nnc_mps_stream_mode = 0;
++
++static double _ccv_nnc_mps_ticks_to_seconds(const uint64_t ticks)
++{
++	static mach_timebase_info_data_t timebase;
++	if (timebase.denom == 0)
++		mach_timebase_info(&timebase);
++	return (double)ticks * timebase.numer / timebase.denom / 1e9;
++}
++
++void ccv_nnc_mps_stream_stats(double* const read_seconds, double* const wrap_seconds, uint64_t* const bytes, uint64_t* const count, const int reset)
++{
++	*read_seconds = _ccv_nnc_mps_ticks_to_seconds(reset ? atomic_exchange(&_ccv_nnc_mps_stream_read_ticks, 0) : atomic_load(&_ccv_nnc_mps_stream_read_ticks));
++	*wrap_seconds = _ccv_nnc_mps_ticks_to_seconds(reset ? atomic_exchange(&_ccv_nnc_mps_stream_wrap_ticks, 0) : atomic_load(&_ccv_nnc_mps_stream_wrap_ticks));
++	*bytes = reset ? atomic_exchange(&_ccv_nnc_mps_stream_bytes, 0) : atomic_load(&_ccv_nnc_mps_stream_bytes);
++	*count = reset ? atomic_exchange(&_ccv_nnc_mps_stream_count, 0) : atomic_load(&_ccv_nnc_mps_stream_count);
++}
++
++void ccv_nnc_mps_set_stream_mode(const int mode)
++{
++	atomic_store(&_ccv_nnc_mps_stream_mode, mode);
++}
+ 
+ id<MTLDevice> ccv_nnc_default_device(void)
+ {
+@@ -661,14 +692,44 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+ 	if ([obj isKindOfClass:[MTLFileBackedBuffer class]])
+ 	{
+ 		MTLFileBackedBuffer* fileBackedBuffer = (MTLFileBackedBuffer*)obj;
++		const uint64_t read_start = mach_absolute_time();
+ 		int fd = open(fileBackedBuffer.path.UTF8String, O_RDONLY, 0);
+ 		size_t size = fileBackedBuffer.size;
+ 		off_t offset = (off_t)fileBackedBuffer.offset;
++		atomic_fetch_add(&_ccv_nnc_mps_stream_bytes, size);
++		atomic_fetch_add(&_ccv_nnc_mps_stream_count, 1);
++		if (atomic_load(&_ccv_nnc_mps_stream_mode) == 1)
++		{
++			// Read the slice with large sequential reads instead of page faults.
++			const size_t rounded = (size + vm_page_size - 1) & -vm_page_size;
++			vm_address_t address = 0;
++			if (vm_allocate(mach_task_self(), &address, rounded, VM_FLAGS_ANYWHERE) == KERN_SUCCESS)
++			{
++				size_t done = 0;
++				while (done < size)
++				{
++					const ssize_t n = pread(fd, (unsigned char*)address + done, ccv_min(size - done, (size_t)8 * 1024 * 1024), offset + done);
++					if (n <= 0)
++						break;
++					done += n;
++				}
++				close(fd);
++				const uint64_t wrap_start = mach_absolute_time();
++				atomic_fetch_add(&_ccv_nnc_mps_stream_read_ticks, wrap_start - read_start);
++				obj = [[ccv_nnc_default_device() newBufferWithBytesNoCopy:(void*)address length:rounded options:MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared deallocator:^(void *ptr, NSUInteger len) {
++					vm_deallocate(mach_task_self(), (vm_address_t)ptr, len);
++				}] autorelease];
++				atomic_fetch_add(&_ccv_nnc_mps_stream_wrap_ticks, mach_absolute_time() - wrap_start);
++				return (id<MTLBuffer>)obj;
++			}
++		}
+ 		void* bufptr = mmap(0, size, PROT_READ, MAP_PRIVATE, fd, offset);
+ 		close(fd);
+ 		unsigned char* const aligned_ptr = (unsigned char*)((uintptr_t)bufptr & -vm_page_size);
+ 		assert(aligned_ptr == bufptr);
+ 		madvise(bufptr, size, MADV_SEQUENTIAL | MADV_WILLNEED);
++		const uint64_t wrap_start = mach_absolute_time();
++		atomic_fetch_add(&_ccv_nnc_mps_stream_read_ticks, wrap_start - read_start);
+ 		if (ccv_nnc_flags() & CCV_NNC_DISABLE_MMAP_MTL_BUFFER)
+ 		{
+ #ifdef __x86_64__
+@@ -681,6 +742,7 @@ id<MTLBuffer> mpgetbuffer(const ccv_nnc_tensor_t* const tensor)
+ 			obj = [[ccv_nnc_default_device() newBufferWithBytesNoCopy:bufptr length:size options:MTLResourceCPUCacheModeDefaultCache | MTLResourceStorageModeShared deallocator:^(void *ptr, NSUInteger len) {
+ 				munmap(ptr, len);
+ 			}] autorelease];
++		atomic_fetch_add(&_ccv_nnc_mps_stream_wrap_ticks, mach_absolute_time() - wrap_start);
+ 	}
+ 	return (id<MTLBuffer>)obj;
+ }
