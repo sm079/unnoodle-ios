@@ -31,6 +31,8 @@ enum MOSSPipeline {
   static let encoderStore = "flux2_vae_encoder_f16.ckpt"
   /// The 4-step LoRA and Moss-Image-Edit's LoRA, ranks stacked (tools/convert_pipeline.py lora).
   static let editLoRAStore = "moss_image_edit_4step_lora_f16.ckpt"
+  /// The 4-step LoRA and MOSS AnyPaint's LoRA (rank 32), ranks stacked.
+  static let anyPaintLoRAStore = "moss_anypaint_4step_lora_f16.ckpt"
   static let tokenizerFile = "qwen3.5_tokenizer.json"
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
@@ -177,6 +179,14 @@ enum MOSSPipeline {
       warm: warm, log: log)
   }
 
+  /// Regional editing: source latents [tokens · 128] and, per token, whether it is kept
+  /// (outside the region). Kept tokens are reset to the source, noised to each step's
+  /// sigma, before every step, and set to it exactly after the last.
+  struct Keep {
+    let latents: [Float]
+    let mask: [Bool]
+  }
+
   /// An edit's reference image: normalized latents [tokens, 128] on a grid.
   struct Reference {
     let latents: Tensor<Float16>
@@ -188,7 +198,8 @@ enum MOSSPipeline {
   /// edit, a reference image whose per-block keys and values are computed first.
   static func sample(
     context: Tensor<Float16>, gridHeight: Int, gridWidth: Int, steps: Int, seed: UInt64,
-    lora: (store: String, ranks: MOSSLoRARanks)?, reference: Reference?, warm: Bool = false,
+    lora: (store: String, ranks: MOSSLoRARanks)?, reference: Reference?, keep: Keep? = nil,
+    anyPaintLayout: Bool = false, warm: Bool = false,
     log: (String) -> Void
   ) throws -> Tensor<Float16> {
     EngineSettings.useStream(EngineSettings.ditStream)
@@ -198,6 +209,18 @@ enum MOSSPipeline {
     let textLength = context.shape[0]
     var rng = SeededGaussian(seed: seed)
     var x = (0..<(pixels * 128)).map { _ in Float(rng.next()) }
+    let noise = x
+    /// Kept cells follow the source latents, noised to `sigma` with the same noise.
+    func applyKeep(_ sigma: Double) {
+      guard let keep else { return }
+      let s = Float(sigma)
+      for token in 0..<pixels where keep.mask[token] {
+        for c in 0..<128 {
+          let i = token * 128 + c
+          x[i] = (1 - s) * keep.latents[i] + s * noise[i]
+        }
+      }
+    }
     let sigmas = sigmas(steps: steps)
     var failure: Error?
     let graph = DynamicGraph()
@@ -222,8 +245,10 @@ enum MOSSPipeline {
               let inputs: [DynamicGraph.AnyTensor] = [
                 graph.variable(reference.latents.toGPU(0)),
                 graph.variable(
-                  mossReferenceRotary(gridHeight: reference.gridHeight, gridWidth: reference.gridWidth)
-                    .toGPU(0)),
+                  mossReferenceRotary(
+                    gridHeight: reference.gridHeight, gridWidth: reference.gridWidth,
+                    registeredTo: anyPaintLayout ? (gridHeight, gridWidth) : nil
+                  ).toGPU(0)),
                 graph.variable(mossTimeSinusoid(0).toGPU(0)),
               ]
               let model = MOSSReferenceKV(tokens: tokens, lora: lora?.ranks)
@@ -248,11 +273,17 @@ enum MOSSPipeline {
             log(String(format: "reference: %d tokens, %.1f s", reference.gridHeight * reference.gridWidth, Date().timeIntervalSince(t0)))
           }
           let contextVariable = graph.variable(context.toGPU(0))
+          // AnyPaint's references use ComfyUI's default layout: the image at f = 0, the
+          // text before it; Moss-Image-Edit's keep the text first ("text_start").
+          let fOffset = anyPaintLayout ? -textLength : 0
           let textRotary = graph.variable(
-            mossRotary(gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength, textOnly: true)
-              .toGPU(0))
+            mossRotary(
+              gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength, textOnly: true,
+              fOffset: fOffset
+            ).toGPU(0))
           let rotary = graph.variable(
-            mossRotary(gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength).toGPU(0))
+            mossRotary(gridHeight: gridHeight, gridWidth: gridWidth, textLength: textLength, fOffset: fOffset)
+              .toGPU(0))
           func latents() -> DynamicGraph.Tensor<Float16> {
             var t = Tensor<Float16>(.CPU, .WC(pixels, 128))
             t.withUnsafeMutableBytes { raw in
@@ -279,6 +310,7 @@ enum MOSSPipeline {
             let t0 = Date()
             // Each step reads every block's weights again, front to back.
             warmer?.start()
+            applyKeep(sigmas[step])
             let stepInputs = inputs(sigmas[step])
             let velocity = model(inputs: stepInputs[0], Array(stepInputs.dropFirst()))[0]
               .as(of: Float16.self).rawValue.toCPU()
@@ -298,6 +330,7 @@ enum MOSSPipeline {
       }
     }
     if let failure { throw failure }
+    applyKeep(0)
     var out = Tensor<Float16>(.CPU, .WC(pixels, 128))
     out.withUnsafeMutableBytes { raw in
       let p = raw.bindMemory(to: Float16.self)
@@ -404,7 +437,7 @@ enum MOSSPipeline {
   /// keeps its aspect ratio at about size x size pixels. Saves the PNG to Documents/Images.
   static func edit(
     image: CGImage, prompt: String, size: Int = 768, steps: Int = 4, seed: UInt64,
-    log: @escaping (String) -> Void
+    region: CGRect? = nil, log: @escaping (String) -> Void
   ) throws -> Result {
     EngineSettings.apply()
     let start = Date()
@@ -428,22 +461,221 @@ enum MOSSPipeline {
     t = Date()
     let encoded = try autoreleasepool { try encodeImage(image, width: reference.width, height: reference.height) }
     log(String(format: "image encoder: %.1f s", Date().timeIntervalSince(t)))
+    // Regional edits: the whole image is edited and the original pasted back outside the
+    // region (below). Keeping the region's surroundings in the latents as well (as
+    // ComfyUI's noise mask does) broke 4-step edits: at the first step (sigma 1) the kept
+    // cells are pure noise, so the model lays out a new scene inside the region that does
+    // not line up with its surroundings. The edit LoRA keeps the layout on its own.
+    var keep: Keep?
+    if let region, useLatentKeep {
+      t = Date()
+      let source = try autoreleasepool { try encodeImage(image, width: output.width, height: output.height) }
+      let mask = keepMask(region: region, gridHeight: output.height / 16, gridWidth: output.width / 16)
+      keep = Keep(latents: Parity.floats(source.latents), mask: mask)
+      log(
+        String(format: "region %.2f,%.2f to %.2f,%.2f: %d of %d cells regenerated, source encoded in %.1f s",
+          region.minX, region.minY, region.maxX, region.maxY, mask.filter { !$0 }.count, mask.count,
+          Date().timeIntervalSince(t)))
+    }
     t = Date()
     let latents = try autoreleasepool {
       try sample(
         context: context, gridHeight: output.height / 16, gridWidth: output.width / 16,
-        steps: steps, seed: seed, lora: (editLoRAStore, .edit), reference: encoded, log: log)
+        steps: steps, seed: seed, lora: (editLoRAStore, .edit), reference: encoded, keep: keep,
+        log: log)
     }
     log(String(format: "sampling: %.1f s", Date().timeIntervalSince(t)))
     t = Date()
-    let result = try autoreleasepool {
+    var result = try autoreleasepool {
       try decode(latents: latents, gridHeight: output.height / 16, gridWidth: output.width / 16)
+    }
+    if let region {
+      result = try composite(result, over: image, region: region)
+      log("region \(region.minX),\(region.minY) to \(region.maxX),\(region.maxY): edited image kept inside, original pasted outside")
     }
     log(String(format: "decode: %.1f s", Date().timeIntervalSince(t)))
     let file = try save(result)
     let seconds = Date().timeIntervalSince(start)
     log(String(format: "total: %.1f s, footprint %d MB", seconds, DeviceInfo.footprintMB()))
     return Result(image: result, file: file, seconds: seconds)
+  }
+
+  /// RGBA bytes of an image drawn at width x height (row 0 at the top).
+  static func drawPixels(_ image: CGImage, width: Int, height: Int) throws -> [UInt8] {
+    var data = [UInt8](repeating: 0, count: width * height * 4)
+    guard
+      let context = CGContext(
+        data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+    else { throw PipelineError("cannot draw the image") }
+    context.interpolationQuality = .high
+    context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+    return data
+  }
+
+  static func makeImage(_ pixels: [UInt8], width: Int, height: Int) throws -> CGImage {
+    let provider = CGDataProvider(data: Data(pixels) as CFData)!
+    guard
+      let image = CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    else { throw PipelineError("cannot build an image") }
+    return image
+  }
+
+  /// Repaints a region with MOSS AnyPaint (stacked on the 4-step LoRA), as the
+  /// ComfyUI-MOSS-AnyPaint node prepares it: the source stretched over the output canvas,
+  /// the region generated (latent cells touching it; the rest held to the source each
+  /// step), and a clean reference with the region filled with the median colour of the
+  /// rest, at most 384 pixels on its long side, registered to the output grid. `prompt`
+  /// describes the whole finished image. `region` is normalized, origin top left.
+  static func paint(
+    image: CGImage, region: CGRect, prompt: String, size: Int = 768, steps: Int = 4, seed: UInt64,
+    log: @escaping (String) -> Void
+  ) throws -> Result {
+    EngineSettings.apply()
+    let start = Date()
+    let missing = (missingFiles() + [anyPaintLoRAStore, encoderStore]).filter {
+      !FileManager.default.fileExists(atPath: path($0).path)
+    }
+    guard missing.isEmpty else {
+      throw PipelineError("model files not in the models folder yet: \(missing.joined(separator: ", "))")
+    }
+    let output = dimensions(width: image.width, height: image.height, area: Double(size * size))
+    let gridHeight = output.height / 16
+    let gridWidth = output.width / 16
+    // The canvas: the source stretched to the output; region pixels are generated.
+    var known = try drawPixels(image, width: output.width, height: output.height)
+    let box = CGRect(
+      x: region.minX * Double(output.width), y: region.minY * Double(output.height),
+      width: region.width * Double(output.width), height: region.height * Double(output.height))
+    func generated(_ x: Int, _ y: Int) -> Bool { box.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) }
+    // Median colour of the kept pixels, per channel.
+    var histograms = [[Int]](repeating: [Int](repeating: 0, count: 256), count: 3)
+    var keptCount = 0
+    for y in 0..<output.height {
+      for x in 0..<output.width where !generated(x, y) {
+        let i = (y * output.width + x) * 4
+        for c in 0..<3 { histograms[c][Int(known[i + c])] += 1 }
+        keptCount += 1
+      }
+    }
+    let median = histograms.map { histogram -> UInt8 in
+      var seen = 0
+      for (value, count) in histogram.enumerated() {
+        seen += count
+        if 2 * seen >= keptCount { return UInt8(value) }
+      }
+      return 127
+    }
+    let source = try makeImage(known, width: output.width, height: output.height)
+    for y in 0..<output.height {
+      for x in 0..<output.width where generated(x, y) {
+        let i = (y * output.width + x) * 4
+        for c in 0..<3 { known[i + c] = keptCount > 0 ? median[c] : 127 }
+      }
+    }
+    let condition = try makeImage(known, width: output.width, height: output.height)
+    let scale = min(1, 384 / Double(max(output.width, output.height)))
+    let referenceWidth = max(16, Int((Double(output.width) * scale).rounded()) / 16 * 16)
+    let referenceHeight = max(16, Int((Double(output.height) * scale).rounded()) / 16 * 16)
+    log("paint: \(prompt)")
+    log(
+      "input \(image.width)x\(image.height), output \(output.width)x\(output.height), reference \(referenceWidth)x\(referenceHeight), "
+        + String(format: "region %.2f,%.2f to %.2f,%.2f, ", region.minX, region.minY, region.maxX, region.maxY)
+        + "\(steps) steps, seed \(seed)")
+    var t = Date()
+    let context = try autoreleasepool { try encode(prompt: prompt, log: log) }
+    log(String(format: "text encoder: %.1f s", Date().timeIntervalSince(t)))
+    t = Date()
+    let sourceLatents = try autoreleasepool { try encodeImage(source, width: output.width, height: output.height) }
+    let reference = try autoreleasepool { try encodeImage(condition, width: referenceWidth, height: referenceHeight) }
+    let mask = keepMask(region: region, gridHeight: gridHeight, gridWidth: gridWidth)
+    log(
+      String(format: "image encoder: %.1f s, ", Date().timeIntervalSince(t))
+        + "\(mask.filter { !$0 }.count) of \(mask.count) cells regenerated")
+    t = Date()
+    let latents = try autoreleasepool {
+      try sample(
+        context: context, gridHeight: gridHeight, gridWidth: gridWidth, steps: steps, seed: seed,
+        lora: (anyPaintLoRAStore, .anyPaint), reference: reference,
+        keep: Keep(latents: Parity.floats(sourceLatents.latents), mask: mask), anyPaintLayout: true,
+        log: log)
+    }
+    log(String(format: "sampling: %.1f s", Date().timeIntervalSince(t)))
+    t = Date()
+    let result = try autoreleasepool { try decode(latents: latents, gridHeight: gridHeight, gridWidth: gridWidth) }
+    log(String(format: "decode: %.1f s", Date().timeIntervalSince(t)))
+    let file = try save(result)
+    let seconds = Date().timeIntervalSince(start)
+    log(String(format: "total: %.1f s, footprint %d MB", seconds, DeviceInfo.footprintMB()))
+    return Result(image: result, file: file, seconds: seconds)
+  }
+
+  /// Whether regional edits also hold the latents outside the region (off: see `edit`).
+  static var useLatentKeep = false
+
+  /// Per latent cell (16x16 pixels), true when the cell is kept: it does not touch the
+  /// region (normalized 0-1, origin top left). A cell is regenerated if any of its
+  /// pixels is in the region.
+  static func keepMask(region: CGRect, gridHeight: Int, gridWidth: Int) -> [Bool] {
+    (0..<(gridHeight * gridWidth)).map { token in
+      let y = token / gridWidth
+      let x = token % gridWidth
+      let cell = CGRect(
+        x: Double(x) / Double(gridWidth), y: Double(y) / Double(gridHeight),
+        width: 1 / Double(gridWidth), height: 1 / Double(gridHeight))
+      return !cell.intersects(region)
+    }
+  }
+
+  /// The edited image inside the region, the original outside it, blended over a soft
+  /// edge (24 px) just inside the region, so pixels outside it are exactly the original.
+  static func composite(_ edited: CGImage, over original: CGImage, region: CGRect) throws -> CGImage {
+    let width = edited.width
+    let height = edited.height
+    func pixels(_ image: CGImage) throws -> [UInt8] {
+      var data = [UInt8](repeating: 0, count: width * height * 4)
+      guard
+        let context = CGContext(
+          data: &data, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+          space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)
+      else { throw PipelineError("cannot draw for the composite") }
+      context.interpolationQuality = .high
+      context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+      return data
+    }
+    let a = try pixels(edited)
+    let b = try pixels(original)
+    var out = [UInt8](repeating: 255, count: width * height * 4)
+    let feather = 24.0
+    let rect = CGRect(
+      x: region.minX * Double(width), y: region.minY * Double(height),
+      width: region.width * Double(width), height: region.height * Double(height))
+    for y in 0..<height {
+      for x in 0..<width {
+        let px = Double(x) + 0.5
+        let py = Double(y) + 0.5
+        // Distance inside the region's nearest edge; 0 or less is outside.
+        let inside = min(px - rect.minX, rect.maxX - px, py - rect.minY, rect.maxY - py)
+        let w = max(0, min(1, inside / feather))
+        let i = (y * width + x) * 4
+        for c in 0..<3 {
+          out[i + c] = UInt8((Double(a[i + c]) * w + Double(b[i + c]) * (1 - w)).rounded())
+        }
+      }
+    }
+    let provider = CGDataProvider(data: Data(out) as CFData)!
+    guard
+      let image = CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+        space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent)
+    else { throw PipelineError("cannot build the composite") }
+    return image
   }
 
   static func rgbImage(_ tensor: Tensor<Float16>, side: Int) throws -> CGImage {
