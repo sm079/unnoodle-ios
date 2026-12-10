@@ -170,6 +170,8 @@ struct MOSSLoRARanks {
   var other = 128
   static let fourStep = MOSSLoRARanks()
   static let edit = MOSSLoRARanks(qkv: 576, other: 192)
+  /// The 4-step LoRA with MOSS AnyPaint (rank 32) stacked.
+  static let anyPaint = MOSSLoRARanks(qkv: 480, other: 160)
 }
 
 /// Time embedding [1, 3072] and the modulation shared by all blocks [1, 6 · 3072].
@@ -341,29 +343,39 @@ func mossRotary(grid: Int, textLength: Int, textOnly: Bool = false) -> Tensor<Fl
 
 /// Rotary table for a gridHeight x gridWidth image followed by the text: coordinates
 /// (r, f, h, w) = (0, text length, row, column) for the image (rows and columns centered),
-/// (0, i, 0, 0) for text token i.
-func mossRotary(gridHeight: Int, gridWidth: Int, textLength: Int, textOnly: Bool = false)
-  -> Tensor<Float16>
-{
+/// (0, i, 0, 0) for text token i; `fOffset` shifts f for both (ComfyUI's f_offset: MOSS
+/// AnyPaint's reference layout uses -text length, putting the image at f = 0).
+func mossRotary(
+  gridHeight: Int, gridWidth: Int, textLength: Int, textOnly: Bool = false, fOffset: Int = 0
+) -> Tensor<Float16> {
   let pixels = textOnly ? 0 : gridHeight * gridWidth
   let halfH = Double(gridHeight - 1) / 2
   let halfW = Double(gridWidth - 1) / 2
   let coordinates = (0..<(pixels + textLength)).map { token -> [Double] in
     token < pixels
-      ? [0, Double(textLength), Double(token / gridWidth) - halfH, Double(token % gridWidth) - halfW]
-      : [0, Double(token - pixels), 0, 0]
+      ? [0, Double(textLength + fOffset), Double(token / gridWidth) - halfH, Double(token % gridWidth) - halfW]
+      : [0, Double(token - pixels + fOffset), 0, 0]
   }
   return mossRotaryTable(coordinates)
 }
 
 /// Rotary table for reference image `index` (0-based) of an edit, as Moss-Image-Edit places
-/// them: (r, f, h, w) = (index + 1, 0, row, column), rows and columns centered.
-func mossReferenceRotary(gridHeight: Int, gridWidth: Int, index: Int = 0) -> Tensor<Float16> {
+/// them: (r, f, h, w) = (index + 1, 0, row, column), rows and columns centered. With
+/// `registeredTo` (MOSS AnyPaint), rows and columns are stretched over that target grid,
+/// so each reference token sits where its pixels land in the output.
+func mossReferenceRotary(
+  gridHeight: Int, gridWidth: Int, index: Int = 0, registeredTo target: (height: Int, width: Int)? = nil
+) -> Tensor<Float16> {
   let halfH = Double(gridHeight - 1) / 2
   let halfW = Double(gridWidth - 1) / 2
+  let scaleH = target.map { Double($0.height) / Double(gridHeight) } ?? 1
+  let scaleW = target.map { Double($0.width) / Double(gridWidth) } ?? 1
   return mossRotaryTable(
     (0..<(gridHeight * gridWidth)).map {
-      [Double(index + 1), 0, Double($0 / gridWidth) - halfH, Double($0 % gridWidth) - halfW]
+      [
+        Double(index + 1), 0, (Double($0 / gridWidth) - halfH) * scaleH,
+        (Double($0 % gridWidth) - halfW) * scaleW,
+      ]
     })
 }
 

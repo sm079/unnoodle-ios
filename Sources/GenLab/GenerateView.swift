@@ -8,16 +8,22 @@ struct EditExample: Identifiable {
   let instruction: String
   /// A fixed region for testing regional edits (normalized, origin top left).
   let region: CGRect
+  /// For the region (MOSS AnyPaint): a description of the whole finished image.
+  let regionPrompt: String
   var id: String { file }
 
   static let all = [
     EditExample(
       file: "teapot", instruction: "Change the teapot to glossy blue ceramic. Keep everything else unchanged.",
-      region: CGRect(x: 0.16, y: 0.30, width: 0.76, height: 0.52)),
+      region: CGRect(x: 0.16, y: 0.30, width: 0.76, height: 0.52),
+      regionPrompt:
+        "A glossy blue ceramic teapot on a wooden table beside a window, soft morning light, a potted plant on the left."),
     EditExample(
       file: "bookshop",
       instruction: "Make the sleeping cat orange. Keep the sign, the books and the window unchanged.",
-      region: CGRect(x: 0.40, y: 0.54, width: 0.60, height: 0.30)),
+      region: CGRect(x: 0.40, y: 0.54, width: 0.60, height: 0.30),
+      regionPrompt:
+        "An orange tabby cat sleeping on old books in a bookshop window, beside a hand-painted OPEN DAILY sign."),
   ]
 
   var image: UIImage? {
@@ -35,7 +41,7 @@ enum ImageModel: String, CaseIterable, Identifiable {
 
 /// Main screen: prompt in, image out.
 struct GenerateView: View {
-  @State private var prompt = EditExample.all.first?.instruction
+  @State private var prompt = EditExample.all.first?.regionPrompt
     ?? "A red teapot on a wooden table beside a window, soft morning light."
   @State private var size = 768
   @State private var model = ImageModel.moss
@@ -46,6 +52,8 @@ struct GenerateView: View {
   /// The selected example's fixed region; nil for a picked photo (no mask editor yet).
   @State private var region: CGRect? = EditExample.all.first?.region
   @State private var regional = true
+  /// The selected example, to switch between its instruction and its region prompt.
+  @State private var example: EditExample? = EditExample.all.first
   private var editing: Bool { model == .moss && photo != nil }
   @State private var running = false
   @State private var status = ""
@@ -58,7 +66,9 @@ struct GenerateView: View {
     NavigationStack {
       ScrollView {
         VStack(alignment: .leading, spacing: 14) {
-          TextField(editing ? "Describe the change" : "Describe the image", text: $prompt, axis: .vertical)
+          TextField(
+            editing ? (regional && region != nil ? "Describe the whole finished image" : "Describe the change")
+              : "Describe the image", text: $prompt, axis: .vertical)
             .lineLimit(3...8)
             .textFieldStyle(.roundedBorder)
             .disabled(running)
@@ -91,18 +101,23 @@ struct GenerateView: View {
                   self.photo = nil
                   photoItem = nil
                   region = nil
+                  example = nil
                 }
                 .disabled(running)
               }
             }
             .onChange(of: photoItem) { _, item in
               region = nil
+              example = nil
               loadPhoto(item)
             }
             if photo != nil, region != nil {
               Toggle("Only change the marked area", isOn: $regional)
                 .font(.footnote)
                 .disabled(running)
+                .onChange(of: regional) { _, on in
+                  if let example { prompt = on ? example.regionPrompt : example.instruction }
+                }
             }
             HStack(spacing: 8) {
               Text("Examples").font(.footnote).foregroundStyle(.secondary)
@@ -110,8 +125,9 @@ struct GenerateView: View {
                 Button {
                   photo = example.image
                   photoItem = nil
-                  prompt = example.instruction
+                  self.example = example
                   region = example.region
+                  prompt = regional ? example.regionPrompt : example.instruction
                 } label: {
                   if let image = example.image {
                     Image(uiImage: image)
@@ -243,7 +259,11 @@ struct GenerateView: View {
       }
       do {
         let result =
-          source != nil
+          source != nil && editRegion != nil
+          ? try MOSSPipeline.paint(
+            image: source!, region: editRegion!, prompt: request.prompt, size: request.size,
+            seed: request.seed, log: log)
+          : source != nil
           ? try MOSSPipeline.edit(
             image: source!, prompt: request.prompt, size: request.size, seed: request.seed,
             region: editRegion, log: log)

@@ -48,7 +48,8 @@ def interleave_partial(x, heads, head_dim, rotary_dim):
 def lora_pairs(src):
     """(down, up) per module of a MOSS LoRA file, alpha / rank folded into up. Reads kohya
     files (diffusion_model.<module>.lora_down/lora_up + alpha) and PEFT files
-    (<module>.lora_A/lora_B; alpha = rank, as Moss-Image-Edit's adapter_config states)."""
+    (<module>.lora_A/lora_B, or .lora_A.default.weight as MOSS AnyPaint; no alpha stored,
+    so scale 1, as ComfyUI applies them and as Moss-Image-Edit's adapter_config states)."""
     f = safe_open(src, framework="pt", device="cpu")
     keys = set(f.keys())
 
@@ -60,7 +61,9 @@ def lora_pairs(src):
             rank = down.shape[0]
             alpha = f.get_tensor(f"{kohya}.alpha").item() if f"{kohya}.alpha" in keys else rank
             return down, up * (alpha / rank)
-        return f.get_tensor(f"{module}.lora_A").float(), f.get_tensor(f"{module}.lora_B").float()
+        suffix = ".default.weight" if f"{module}.lora_A.default.weight" in keys else ""
+        return (f.get_tensor(f"{module}.lora_A{suffix}").float(),
+                f.get_tensor(f"{module}.lora_B{suffix}").float())
 
     return pair
 
