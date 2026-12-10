@@ -2,6 +2,26 @@ import PhotosUI
 import SwiftUI
 import UIKit
 
+/// Built-in photos with an edit instruction, for testing edits without picking a photo.
+struct EditExample: Identifiable {
+  let file: String
+  let instruction: String
+  var id: String { file }
+
+  static let all = [
+    EditExample(
+      file: "teapot", instruction: "Change the teapot to glossy blue ceramic. Keep everything else unchanged."),
+    EditExample(
+      file: "bookshop",
+      instruction: "Make the sleeping cat orange. Keep the sign, the books and the window unchanged."),
+  ]
+
+  var image: UIImage? {
+    Bundle.module.url(forResource: file, withExtension: "jpg", subdirectory: "EditExamples")
+      .flatMap { UIImage(contentsOfFile: $0.path) }
+  }
+}
+
 /// Text-to-image models the Generate screen offers.
 enum ImageModel: String, CaseIterable, Identifiable {
   case moss = "MOSS"
@@ -11,12 +31,14 @@ enum ImageModel: String, CaseIterable, Identifiable {
 
 /// Main screen: prompt in, image out.
 struct GenerateView: View {
-  @State private var prompt = "A red teapot on a wooden table beside a window, soft morning light."
+  @State private var prompt = EditExample.all.first?.instruction
+    ?? "A red teapot on a wooden table beside a window, soft morning light."
   @State private var size = 768
   @State private var model = ImageModel.moss
   /// A photo to edit (MOSS only); the prompt is then the edit instruction.
   @State private var photoItem: PhotosPickerItem?
-  @State private var photo: UIImage?
+  // While testing edits, start with the first built-in example.
+  @State private var photo: UIImage? = EditExample.all.first?.image
   private var editing: Bool { model == .moss && photo != nil }
   @State private var running = false
   @State private var status = ""
@@ -58,6 +80,25 @@ struct GenerateView: View {
               }
             }
             .onChange(of: photoItem) { _, item in loadPhoto(item) }
+            HStack(spacing: 8) {
+              Text("Examples").font(.footnote).foregroundStyle(.secondary)
+              ForEach(EditExample.all) { example in
+                Button {
+                  photo = example.image
+                  photoItem = nil
+                  prompt = example.instruction
+                } label: {
+                  if let image = example.image {
+                    Image(uiImage: image)
+                      .resizable()
+                      .scaledToFill()
+                      .frame(width: 44, height: 44)
+                      .clipShape(RoundedRectangle(cornerRadius: 6))
+                  }
+                }
+                .disabled(running)
+              }
+            }
           }
           Picker("Size", selection: $size) {
             Text("512").tag(512)
