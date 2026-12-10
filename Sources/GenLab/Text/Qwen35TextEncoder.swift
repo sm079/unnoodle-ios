@@ -227,22 +227,30 @@ func qwen35LowerTriangles() -> Tensor<Float> {
 /// Token embedding table written by tools/convert_pipeline.py: int8 rows with fp32
 /// row scales, optionally ConvRot-256 rotated. Memory-mapped; rows looked up on CPU.
 final class Int8EmbeddingTable {
+  /// The table stored as blob `name` in a single-file model.
+  convenience init(blob name: String, in url: URL) throws {
+    try self.init(url: url, offset: ModelArchive.blob(name, in: url).offset)
+  }
+
   let vocab: Int
   let width: Int
   private let data: Data
   private let rotated: Bool
-  private let rowsOffset = 16
+  private let rowsOffset: Int
 
-  init(url: URL) throws {
+  /// The table in its own file, or at `offset` inside a larger file (a single-file
+  /// model's blob, see ModelArchive). The file is memory-mapped, not read.
+  init(url: URL, offset: Int = 0) throws {
     data = try Data(contentsOf: url, options: .alwaysMapped)
-    guard data.count > 16, data.prefix(4) == Data("QEMB".utf8) else {
+    guard data.count > offset + 16, data[offset..<(offset + 4)] == Data("QEMB".utf8) else {
       throw SafeTensorsFile.Failure.badHeader("not an embedding table")
     }
+    rowsOffset = offset + 16
     let header = data.withUnsafeBytes { raw in
       (
-        raw.loadUnaligned(fromByteOffset: 4, as: UInt32.self),
-        raw.loadUnaligned(fromByteOffset: 8, as: UInt32.self),
-        raw.loadUnaligned(fromByteOffset: 12, as: UInt32.self)
+        raw.loadUnaligned(fromByteOffset: offset + 4, as: UInt32.self),
+        raw.loadUnaligned(fromByteOffset: offset + 8, as: UInt32.self),
+        raw.loadUnaligned(fromByteOffset: offset + 12, as: UInt32.self)
       )
     }
     vocab = Int(header.0)

@@ -153,3 +153,68 @@ def interleave_head_rows(t, heads, head_dim, row_start=0):
         t[base:base + head_dim:2] = block[:half]
         t[base + 1:base + head_dim:2] = block[half:]
     return t
+
+
+TRAILER_ALIGNMENT = 16_384
+
+
+def make_single_file(sqlite_path, data_path, out, blobs=()):
+    """One file per component, as s4nnc's Store.makeTrailerStore: the SQLite store, zero
+    padding to a 16 KiB boundary, then the external tensor data; the boundary's offset goes
+    big-endian into header bytes 60-63, where s4nnc's openStore finds it. External offsets
+    stay relative to the tensor data, so streaming works unchanged.
+
+    `blobs` are (name, bytes or path) appended after the tensor data (embedding tables,
+    tokenizers) and listed in a `genlab_blobs` table (name, offset, length), offsets
+    relative to the tensor data like the tensors'. s4nnc ignores the extra table."""
+    data_size = os.path.getsize(data_path) if data_path and os.path.exists(data_path) else 0
+    entries = []
+    position = data_size
+    for name, blob in blobs:
+        position = (position + TRAILER_ALIGNMENT - 1) // TRAILER_ALIGNMENT * TRAILER_ALIGNMENT
+        length = len(blob) if isinstance(blob, (bytes, bytearray)) else os.path.getsize(blob)
+        entries.append((name, position, length, blob))
+        position += length
+    db = sqlite3.connect(sqlite_path)
+    db.execute("CREATE TABLE IF NOT EXISTS genlab_blobs (name TEXT PRIMARY KEY, offset INTEGER, length INTEGER)")
+    db.execute("DELETE FROM genlab_blobs")
+    db.executemany("INSERT INTO genlab_blobs VALUES (?, ?, ?)", [(n, o, l) for n, o, l, _ in entries])
+    db.commit()
+    db.execute("VACUUM")
+    db.close()
+    sqlite_size = os.path.getsize(sqlite_path)
+    trailer = (sqlite_size + TRAILER_ALIGNMENT - 1) // TRAILER_ALIGNMENT * TRAILER_ALIGNMENT
+    assert trailer <= 0xFFFF_FFFF, "SQLite part too large for a trailer store"
+    with open(out, "wb") as o:
+        with open(sqlite_path, "rb") as f:
+            o.write(f.read())
+        o.write(bytes(trailer - sqlite_size))
+        if data_size:
+            with open(data_path, "rb") as f:
+                while chunk := f.read(64 << 20):
+                    o.write(chunk)
+        end = data_size
+        for _, offset, length, blob in entries:
+            o.write(bytes(offset - end))
+            if isinstance(blob, (bytes, bytearray)):
+                o.write(blob)
+            else:
+                with open(blob, "rb") as f:
+                    while chunk := f.read(64 << 20):
+                        o.write(chunk)
+            end = offset + length
+        o.seek(60)
+        o.write(struct.pack(">I", trailer))
+    return os.path.getsize(out)
+
+
+def embedding_table_bytes(weight, convrot=False):
+    """The QEMB layout of write_embedding_table, as bytes (for a single-file blob)."""
+    import tempfile
+    with tempfile.NamedTemporaryFile(delete=False) as t:
+        path = t.name
+    write_embedding_table(path, weight, convrot)
+    with open(path, "rb") as f:
+        data = f.read()
+    os.remove(path)
+    return data
