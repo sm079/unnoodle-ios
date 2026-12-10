@@ -235,6 +235,11 @@ enum MOSSPipeline {
               log("reference: LoRA loaded, footprint \(DeviceInfo.footprintMB()) MB")
               let kv = Array(model(inputs: inputs[0], Array(inputs.dropFirst())).dropLast())
               log("reference: keys and values computed, footprint \(DeviceInfo.footprintMB()) MB")
+              log("reference latents: " + Parity.stats(reference.latents))
+              for index in [0, 1, kv.count - 2, kv.count - 1] {
+                let t = DynamicGraph.Tensor<Float16>(kv[index]).rawValue.toCPU()
+                log("reference \(index % 2 == 0 ? "keys" : "values") block \(index / 2): " + Parity.stats(t))
+              }
               return kv
             }
             log(String(format: "reference: %d tokens, %.1f s", reference.gridHeight * reference.gridWidth, Date().timeIntervalSince(t0)))
@@ -274,6 +279,7 @@ enum MOSSPipeline {
             let stepInputs = inputs(sigmas[step])
             let velocity = model(inputs: stepInputs[0], Array(stepInputs.dropFirst()))[0]
               .as(of: Float16.self).rawValue.toCPU()
+            if reference != nil { log("velocity step \(step + 1): " + Parity.stats(velocity)) }
             let dt = Float(sigmas[step + 1] - sigmas[step])
             velocity.withUnsafeBytes { raw in
               let v = raw.bindMemory(to: Float16.self)
