@@ -163,7 +163,7 @@ enum MOSSCheck {
   static func randomInputs(graph: DynamicGraph, grid: Int, textLength: Int) -> Inputs {
     var latents = Tensor<Float16>(.CPU, .WC(grid * grid, 128))
     var context = Tensor<Float16>(.CPU, .WC(textLength, 4096))
-    var rng = SystemRandomNumberGenerator()
+    var rng = SplitMix64(seed: 7)
     latents.withUnsafeMutableBytes { raw in
       let p = raw.bindMemory(to: Float16.self)
       for i in 0..<p.count { p[i] = Float16(Float.random(in: -2...2, using: &rng)) }
@@ -218,5 +218,18 @@ enum MOSSCheck {
     let rel = (diff / max(norm, 1e-30)).squareRoot()
     let verdict = nonFinite > 0 ? "NaN/Inf: \(nonFinite)" : String(format: "rel.err %.4f", rel)
     return "\(label.padding(toLength: 28, withPad: " ", startingAt: 0)) \(verdict)  max|d| \(String(format: "%.3g", maxAbs))"
+  }
+}
+
+/// Seeded generator so repeated runs see the same random inputs.
+struct SplitMix64: RandomNumberGenerator {
+  private var state: UInt64
+  init(seed: UInt64) { state = seed }
+  mutating func next() -> UInt64 {
+    state &+= 0x9E37_79B9_7F4A_7C15
+    var z = state
+    z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+    z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+    return z ^ (z >> 31)
   }
 }

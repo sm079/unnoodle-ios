@@ -29,21 +29,23 @@ enum SpeedCheck {
       Double(bytes) / 1e9, count, read, wrap)
   }
 
-  /// Times a steady forward pass of the first `layers` DiT blocks at 1024x1024 for each
-  /// way of holding the weights. Pass 1 compiles shaders, so the last of 3 is reported.
+  /// Times a steady forward pass of the first `layers` DiT blocks at 1024x1024 (q8p
+  /// weights in memory) for each set of block options, and compares each output with
+  /// the current options' output. Pass 1 compiles shaders; ms per block for each pass.
   static func blockCompute(log: @escaping (String) -> Void) throws {
     let layers = 4
     let grid = MOSSConfig.grid(forPixels: 1024)
     let textLength = 32
     log("")
-    log("== DiT compute at 1024x1024, first \(layers) blocks, \(textLength) text tokens (ms per block)")
-    let variants: [(String, DynamicGraph.Store.Codec, Bool)] = [
-      ("fp16 in memory", [.q8p, .externalData], false),
-      ("q8p in memory", [.jit, .q8p, .externalData], false),
-      ("q8p streamed", [.jit, .q8p, .externalOnDemand], false),
-      ("q8p streamed + LoRA", [.jit, .q8p, .externalOnDemand], true),
-    ]
-    for (label, codec, lora) in variants {
+    log("== DiT block options at 1024x1024, first \(layers) blocks, \(textLength) text tokens")
+    log("ms per block (passes 1/2/3), relative error vs the first row")
+    var variants: [MOSSOptions] = [MOSSOptions()]
+    variants.append(MOSSOptions(fp16Gate: true))
+    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true))
+    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true, attention: .hadamard))
+    variants.append(MOSSOptions(fp16Gate: true, fp16QKNorm: true, attention: .int8))
+    var baseline: [Float]?
+    for options in variants {
       var line = ""
       var failure: Error?
       autoreleasepool {
@@ -57,39 +59,50 @@ enum SpeedCheck {
               let inputs = MOSSCheck.randomInputs(graph: graph, grid: grid, textLength: textLength)
               let (model, _) = MOSSDiT(
                 pixels: grid * grid, textLength: textLength, layers: layers, hiddenOutput: true,
-                lora: lora)
+                options: options)
               model.compile(inputs: inputs.map { $0 as DynamicGraph_Any })
-              let t0 = Date()
-              try store.read("dit", model: model, strict: !lora, codec: codec)
-              if lora {
-                graph.openStore(MOSSPipeline.path(MOSSPipeline.loraStore).path, flags: .readOnly) {
-                  $0.read("dit", model: model, codec: [.jit])
-                }
-              }
-              let load = Date().timeIntervalSince(t0)
+              try store.read("dit", model: model, strict: true, codec: [.jit, .q8p, .externalData])
               var passes: [Double] = []
-              _ = streamStats()
-              var stats = ""
+              var output: Tensor<Float16>?
               for _ in 1...3 {
-                stats = streamStats()
                 let start = Date()
-                _ = model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self)
+                output = model(inputs: inputs[0], Array(inputs.dropFirst()))[0].as(of: Float16.self)
                   .rawValue.toCPU()
                 passes.append(Date().timeIntervalSince(start))
               }
-              stats = streamStats()
+              let values = output!.withUnsafeBytes { raw in
+                raw.bindMemory(to: Float16.self).map { Float($0) }
+              }
+              var error = "baseline"
+              if let baseline {
+                var diff = 0.0
+                var norm = 0.0
+                var nonFinite = 0
+                for (a, e) in zip(values, baseline) {
+                  guard a.isFinite else {
+                    nonFinite += 1
+                    continue
+                  }
+                  diff += Double((a - e) * (a - e))
+                  norm += Double(e * e)
+                }
+                error =
+                  nonFinite > 0
+                  ? "NaN/Inf: \(nonFinite)" : String(format: "rel.err %.4f", (diff / max(norm, 1e-30)).squareRoot())
+              } else {
+                baseline = values
+              }
               line =
-                "\(label.padding(toLength: 20, withPad: " ", startingAt: 0)) "
+                "\(options): "
                 + passes.map { String(format: "%.0f", $0 * 1000 / Double(layers)) }.joined(separator: " / ")
-                + String(format: " (load %.1f s), ", load) + "last pass \(stats)"
-                + ", footprint \(DeviceInfo.footprintMB()) MB, thermal \(DeviceInfo.thermalState())"
+                + " ms, \(error), thermal \(DeviceInfo.thermalState())"
             } catch {
               failure = error
             }
           }
         }
       }
-      if let failure { line = "\(label): FAILED \(failure)" }
+      if let failure { line = "\(options): FAILED \(failure)" }
       log(line)
     }
   }

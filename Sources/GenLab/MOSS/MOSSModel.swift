@@ -20,6 +20,31 @@ enum MOSSConfig {
   static func grid(forPixels pixels: Int) -> Int { pixels / 16 }
 }
 
+/// Ways to compute parts of the block that trade a little precision for speed.
+struct MOSSOptions: CustomStringConvertible {
+  enum Attention: String { case fp16, hadamard, int8 }
+  /// The SiTU gate in fp16 instead of converting both halves to fp32.
+  var fp16Gate = false
+  /// q/k RMS norms in fp16 instead of fp32.
+  var fp16QKNorm = false
+  var attention = Attention.fp16
+
+  static var current = MOSSOptions()
+
+  var description: String {
+    "gate \(fp16Gate ? "fp16" : "fp32"), qk norm \(fp16QKNorm ? "fp16" : "fp32"), attention \(attention)"
+  }
+
+  func attentionModel() -> ScaledDotProductAttention {
+    let scale = 1 / Float(MOSSConfig.headDim).squareRoot()
+    switch attention {
+    case .fp16: return ScaledDotProductAttention(scale: scale)
+    case .hadamard: return ScaledDotProductAttention(scale: scale, useHadamard: true, flags: [.Float16])
+    case .int8: return ScaledDotProductAttention(scale: scale, useHadamard: true, flags: [.Int8])
+    }
+  }
+}
+
 /// A trainable tensor in one of the graphs, and where its weights come from.
 struct MOSSBinding {
   enum Slot { case weight, bias, parameter }
@@ -51,6 +76,8 @@ struct MOSSBinding {
 /// Collects bindings while a graph is being built.
 final class MOSSBindings {
   var all: [MOSSBinding] = []
+  let options: MOSSOptions
+  init(options: MOSSOptions = .current) { self.options = options }
 
   func dense(
     _ count: Int, _ source: String, bias: Bool, name: String,
@@ -81,15 +108,15 @@ final class MOSSBindings {
         model: gain, slot: .parameter, source: source + ".weight",
         transforms: [perHead ? .qkNorm : .identity]))
     let axis = perHead ? 3 : 1
-    let normalized = RMSNorm(epsilon: 1e-6, axis: [axis], elementwiseAffine: false)(
-      x.to(.Float32)
-    ).to(.Float16)
+    let rms = RMSNorm(epsilon: 1e-6, axis: [axis], elementwiseAffine: false)
+    let normalized = perHead && options.fp16QKNorm ? rms(x) : rms(x.to(.Float32)).to(.Float16)
     return normalized .* gain()
   }
 }
 
 /// SiTU gate: 4·tanh(g/4)·sigmoid(g) · 25·tanh(h/25).
-private func situ(_ hidden: Model.IO, _ gate: Model.IO) -> Model.IO {
+private func situ(_ hidden: Model.IO, _ gate: Model.IO, fp16: Bool) -> Model.IO {
+  if fp16 { return (gate.tanh(softCap: 4) .* gate.sigmoid()) .* hidden.tanh(softCap: 25) }
   let capGate = gate.to(.Float32).tanh(softCap: 4).to(.Float16)
   let sigmoid = gate.to(.Float32).sigmoid().to(.Float16)
   let capHidden = hidden.to(.Float32).tanh(softCap: 25).to(.Float16)
@@ -122,8 +149,7 @@ private func attend(
       name: name + "_k_norm"),
     right: rotary)
   let v = heads(2 * w)
-  return ScaledDotProductAttention(scale: 1 / Float(MOSSConfig.headDim).squareRoot())(q, k, v)
-    .reshaped([length, w])
+  return bindings.options.attentionModel()(q, k, v).reshaped([length, w])
 }
 
 /// The whole MOSS-Image transformer as one graph, the way Draw Things runs it:
@@ -136,9 +162,9 @@ private func attend(
 /// hidden state after that many blocks instead (for checking against the reference).
 func MOSSDiT(
   pixels: Int, textLength: Int, layers: Int = MOSSConfig.layers, hiddenOutput: Bool = false,
-  lora: Bool = false
+  lora: Bool = false, options: MOSSOptions = .current
 ) -> (Model, [MOSSBinding]) {
-  let b = MOSSBindings()
+  let b = MOSSBindings(options: options)
   let w = MOSSConfig.width
   let length = pixels + textLength
   let latents = Input()
@@ -175,7 +201,7 @@ func MOSSDiT(
     let y = b.norm(text, p + ".norm2", channels: w, perHead: false, name: "text_norm2")
     let hidden = b.dense(MOSSConfig.ffn, p + ".ffn_up", bias: true, name: "text_ffn_up")(y)
     let gate = b.dense(MOSSConfig.ffn, p + ".ffn_gate", bias: true, name: "text_ffn_gate")(y)
-    text = text + b.dense(w, p + ".ffn_down", bias: true, name: "text_ffn_down")(situ(hidden, gate))
+    text = text + b.dense(w, p + ".ffn_down", bias: true, name: "text_ffn_down")(situ(hidden, gate, fp16: options.fp16Gate))
   }
 
   /// A block projection, plus the few-step LoRA side path `up(down(x))` when loaded
@@ -213,7 +239,7 @@ func MOSSDiT(
     let ffn = MOSSConfig.ffn
     let hidden = columns(upGate, rows: length, total: 2 * ffn, start: 0, count: ffn)
     let gate = columns(upGate, rows: length, total: 2 * ffn, start: ffn, count: ffn)
-    x = x + projection(w, p + ".proj.ffn_down", situ(hidden, gate)) .* mod(5)
+    x = x + projection(w, p + ".proj.ffn_down", situ(hidden, gate, fp16: options.fp16Gate)) .* mod(5)
   }
   let inputs = [latents, context, textRotary, rotary, time]
   if hiddenOutput {
