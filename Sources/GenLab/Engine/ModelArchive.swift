@@ -42,8 +42,14 @@ enum ModelArchive {
 
   /// A small blob's bytes (tokenizers), copied out.
   static func data(_ name: String, in url: URL) throws -> Data {
+    // Read just the blob: mapping a whole multi-GB file fails on iOS.
     let range = try blob(name, in: url)
-    let mapped = try Data(contentsOf: url, options: .alwaysMapped)
-    return mapped.subdata(in: range.offset..<(range.offset + range.length))
+    let handle = try FileHandle(forReadingFrom: url)
+    defer { try? handle.close() }
+    try handle.seek(toOffset: UInt64(range.offset))
+    guard let data = try handle.read(upToCount: range.length), data.count == range.length else {
+      throw PipelineError("\(url.lastPathComponent): \(name) is truncated")
+    }
+    return data
   }
 }
