@@ -4,16 +4,18 @@ Runs the MOSS-Image DiT forward pass in float32 on fixed, seeded inputs and
 writes inputs plus intermediate and final activations to a safetensors file
 that the app compares against.
 
-Weights come from a ComfyUI "int8_tensorwise + convrot" checkpoint, dequantized
-exactly (int8 * row scale, then undoing the 256-wide regular Hadamard rotation),
-so the app and this script start from identical weights. The forward pass
+Weights come from the official diffusers transformer folder (bf16, the ground truth
+for comparing the app's quantized formats), or from a ComfyUI "int8_tensorwise +
+convrot" checkpoint, dequantized exactly (int8 * row scale, then undoing the
+256-wide regular Hadamard rotation). The forward pass
 follows OpenMOSS's pipeline_moss_image.py (Apache-2.0) operation by operation.
 
 Usage:
-  python moss_reference.py <moss_int8_convrot.safetensors> <out.safetensors>
+  python moss_reference.py <transformer folder or moss_int8_convrot.safetensors> <out.safetensors>
 """
 import json
 import math
+import os
 import struct
 import sys
 
@@ -123,9 +125,21 @@ def rope_table(height, width, text_length, device):
 
 
 @torch.no_grad()
+class DiffusersWeights:
+    """The official transformer folder, read through the converter's reader."""
+
+    def __init__(self, folder, device):
+        from convert_moss import DiffusersSource
+        self.source = DiffusersSource(folder, device)
+
+    def get(self, name):
+        base, slot = name.rsplit(".", 1)
+        return self.source.tensor(base, slot)
+
+
 def main(src, out):
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    W = Weights(src, device)
+    W = DiffusersWeights(src, device) if os.path.isdir(src) else Weights(src, device)
     gen = torch.Generator().manual_seed(SEED)
     latents = torch.randn(1, LATENT, GRID, GRID, generator=gen)
     context = torch.randn(1, TEXT_TOKENS, TEXT_DIM, generator=gen)
