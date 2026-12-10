@@ -7,6 +7,7 @@ enum Suite: String, CaseIterable, Identifiable {
   case speed = "Speed check"
   case pipeline = "Pipeline check"
   case moss = "MOSS check"
+  case formats = "Format compare"
   case quant = "Quant bench"
   case engine = "Engine bench"
 
@@ -16,6 +17,7 @@ enum Suite: String, CaseIterable, Identifiable {
     case .speed: return "speed"
     case .pipeline: return "pipeline"
     case .moss: return "moss"
+    case .formats: return "formats"
     case .quant: return "quant"
     case .engine: return "bench"
     }
@@ -26,6 +28,7 @@ enum Suite: String, CaseIterable, Identifiable {
     case .speed: SpeedCheck.run(log: log)
     case .pipeline: PipelineCheck.run(log: log)
     case .moss: MOSSCheck.run(log: log)
+    case .formats: FormatCompare.run(log: log)
     case .quant: QuantBenchmark.run(log: log)
     case .engine: Benchmark.run(log: log)
     }
@@ -36,6 +39,8 @@ struct DiagnosticsView: View {
   @State private var report = ""
   @State private var running: String?
   @State private var savedReport: URL?
+  /// The report plus any images the run saved next to it.
+  @State private var savedFiles: [URL] = []
   @State private var crashedReport: URL?
   @State private var importing = false
   @State private var choosingFolder = false
@@ -73,8 +78,8 @@ struct DiagnosticsView: View {
       .navigationTitle(running ?? "Diagnostics")
       .toolbar {
         ToolbarItemGroup(placement: .topBarLeading) {
-          if let savedReport, running == nil {
-            ShareLink(item: savedReport) {
+          if savedReport != nil, running == nil {
+            ShareLink(items: savedFiles) {
               Label("Export", systemImage: "square.and.arrow.up")
             }
           }
@@ -146,7 +151,9 @@ struct DiagnosticsView: View {
     running = title
     report = ""
     savedReport = nil
+    savedFiles = []
     crashedReport = nil
+    let started = Date()
     // Keep the screen on: imports and checks take minutes.
     UIApplication.shared.isIdleTimerDisabled = true
     Task.detached(priority: .userInitiated) {
@@ -156,8 +163,19 @@ struct DiagnosticsView: View {
         Task { @MainActor in report += line + "\n" }
       }
       let url = live.finish()
+      // Images a run saves in the reports folder are exported with its report.
+      let images =
+        ((try? FileManager.default.contentsOfDirectory(
+          at: ReportStore.directory, includingPropertiesForKeys: [.creationDateKey])) ?? [])
+        .filter { $0.pathExtension == "png" }
+        .filter {
+          ((try? $0.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast)
+            >= started
+        }
+        .sorted { $0.lastPathComponent < $1.lastPathComponent }
       await MainActor.run {
         savedReport = url
+        savedFiles = (url.map { [$0] } ?? []) + images
         running = nil
         UIApplication.shared.isIdleTimerDisabled = false
       }
