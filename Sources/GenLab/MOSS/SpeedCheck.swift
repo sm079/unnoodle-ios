@@ -38,9 +38,9 @@ enum SpeedCheck {
     let textLength = 32
     log("")
     log("== DiT block options at 1024x1024, first \(layers) blocks, \(textLength) text tokens")
-    log("ms per block (passes 1/2/3), relative error vs the first row; bare skips everything but projections and attention")
+    log("ms per block (passes 1/2/3), relative error vs the first row")
     let fp32 = MOSSOptions(fp16Gate: false, fp16QKNorm: false)
-    let variants: [MOSSOptions] = [fp32, MOSSOptions(), MOSSOptions(bare: true)]
+    let variants: [MOSSOptions] = [fp32, MOSSOptions()]
     var baseline: [Float]?
     for options in variants {
       var line = ""
@@ -148,8 +148,8 @@ enum SpeedCheck {
         log("pass \(pass): \(String(format: "%.2f", speed)) GB/s over \(bytes / 1_048_576) MB")
       }
 
-      try blockCompute(log: log)
       try streaming(log: log)
+      try blockCompute(log: log)
     } catch {
       log("FAILED: \(error)")
     }

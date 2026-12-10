@@ -29,15 +29,11 @@ struct MOSSOptions: CustomStringConvertible {
   /// q/k RMS norms in fp16 instead of fp32.
   var fp16QKNorm = true
   var attention = Attention.fp16
-  /// Timing only: each block keeps just its projections and attention (no norms,
-  /// modulation, rotary or gate), to measure what the rest costs.
-  var bare = false
 
   static var current = MOSSOptions()
 
   var description: String {
-    (bare ? "bare, " : "")
-      + "gate \(fp16Gate ? "fp16" : "fp32"), qk norm \(fp16QKNorm ? "fp16" : "fp32"), attention \(attention)"
+    "gate \(fp16Gate ? "fp16" : "fp32"), qk norm \(fp16QKNorm ? "fp16" : "fp32"), attention \(attention)"
   }
 
   func attentionModel() -> ScaledDotProductAttention {
@@ -230,22 +226,6 @@ func MOSSDiT(
   var x = Functional.concat(axis: 0, video, text)
   for layer in 0..<layers {
     let p = "layers.\(layer)"
-    if options.bare {
-      let qkv = projection(
-        3 * w, p + ".proj.qkv", x, transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)])
-      func heads(_ start: Int) -> Model.IO {
-        columns(qkv, rows: length, total: 3 * w, start: start, count: w)
-          .reshaped([1, length, MOSSConfig.heads, MOSSConfig.headDim])
-      }
-      let attended = options.attentionModel()(heads(0), heads(w), heads(2 * w))
-        .reshaped([length, w])
-      x = x + projection(w, p + ".proj.o", attended)
-      let upGate = projection(2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", x)
-      x = x + projection(
-        w, p + ".proj.ffn_down",
-        columns(upGate, rows: length, total: 2 * MOSSConfig.ffn, start: 0, count: MOSSConfig.ffn))
-      continue
-    }
     let h =
       b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1") .* attentionScale
       + mod(0)
