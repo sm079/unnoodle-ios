@@ -92,15 +92,24 @@ func FLUX2Decoder(latentHeight: Int, latentWidth: Int) -> Model {
 func mossLatentsToVAE(
   _ latents: Tensor<Float16>, grid: Int, mean: [Float], variance: [Float]
 ) -> Tensor<Float16> {
-  var out = Tensor<Float16>(.CPU, .NCHW(1, 32, 2 * grid, 2 * grid))
-  let side = 2 * grid
+  mossLatentsToVAE(latents, gridHeight: grid, gridWidth: grid, mean: mean, variance: variance)
+}
+
+/// Transformer latents [gridHeight · gridWidth, 128] to VAE latents
+/// [1, 32, 2·gridHeight, 2·gridWidth]: undo the latent batch norm, then 2x2 un-patchify.
+func mossLatentsToVAE(
+  _ latents: Tensor<Float16>, gridHeight: Int, gridWidth: Int, mean: [Float], variance: [Float]
+) -> Tensor<Float16> {
+  let height = 2 * gridHeight
+  let width = 2 * gridWidth
+  var out = Tensor<Float16>(.CPU, .NCHW(1, 32, height, width))
   latents.withUnsafeBytes { inRaw in
     let input = inRaw.bindMemory(to: Float16.self)
     out.withUnsafeMutableBytes { outRaw in
       let o = outRaw.bindMemory(to: Float16.self)
-      for y in 0..<grid {
-        for x in 0..<grid {
-          let token = y * grid + x
+      for y in 0..<gridHeight {
+        for x in 0..<gridWidth {
+          let token = y * gridWidth + x
           for channel in 0..<128 {
             let std = (variance[channel] + 1e-4).squareRoot()
             let value = Float(input[token * 128 + channel]) * std + mean[channel]
@@ -108,7 +117,38 @@ func mossLatentsToVAE(
             let c = channel / 4
             let i = (channel / 2) % 2
             let j = channel % 2
-            o[(c * side + 2 * y + i) * side + 2 * x + j] = Float16(value)
+            o[(c * height + 2 * y + i) * width + 2 * x + j] = Float16(value)
+          }
+        }
+      }
+    }
+  }
+  return out
+}
+
+/// The inverse: VAE encoder output [1, 64, 2·gridHeight, 2·gridWidth] (the first 32
+/// channels are the latent mean) to normalized transformer latents
+/// [gridHeight · gridWidth, 128] (2x2 patchify, then the latent batch norm).
+func vaeToMossLatents(
+  _ encoded: Tensor<Float16>, gridHeight: Int, gridWidth: Int, mean: [Float], variance: [Float]
+) -> Tensor<Float16> {
+  let height = 2 * gridHeight
+  let width = 2 * gridWidth
+  var out = Tensor<Float16>(.CPU, .WC(gridHeight * gridWidth, 128))
+  encoded.withUnsafeBytes { inRaw in
+    let input = inRaw.bindMemory(to: Float16.self)
+    out.withUnsafeMutableBytes { outRaw in
+      let o = outRaw.bindMemory(to: Float16.self)
+      for y in 0..<gridHeight {
+        for x in 0..<gridWidth {
+          let token = y * gridWidth + x
+          for channel in 0..<128 {
+            let c = channel / 4
+            let i = (channel / 2) % 2
+            let j = channel % 2
+            let value = Float(input[(c * height + 2 * y + i) * width + 2 * x + j])
+            o[token * 128 + channel] = Float16(
+              (value - mean[channel]) / (variance[channel] + 1e-4).squareRoot())
           }
         }
       }

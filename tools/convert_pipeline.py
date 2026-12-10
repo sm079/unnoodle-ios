@@ -1,11 +1,14 @@
 """Convert the rest of the MOSS-Image pipeline into files the app loads.
 
-  python convert_pipeline.py lora <lora.safetensors> <out.ckpt>
-      Few-step LoRA (kohya keys, q/k/v/o/ffn_up_gate/ffn_down per block) as fp16
-      Dense weights for the DiT graph's LoRA side paths. q, k and v are fused to
-      match the fused qkv projection: lora_down stacks the three downs, lora_up is
-      block-diagonal; alpha/rank is folded into lora_up; q/k rows are permuted for
-      interleaved rotary like the base weights.
+  python convert_pipeline.py lora <out.ckpt> <lora.safetensors> [<lora.safetensors>...]
+      One or more LoRAs (kohya or PEFT keys, q/k/v/o/ffn_up_gate/ffn_down per block)
+      as fp16 Dense weights for the DiT graph's LoRA side paths, ranks stacked (the
+      LoRAs add up). q, k and v are fused to match the fused qkv projection: lora_down
+      stacks the downs, lora_up is block-diagonal; alpha/rank is folded into lora_up;
+      q/k rows are permuted for interleaved rotary like the base weights.
+
+  python convert_pipeline.py encoder <flux2 vae .safetensors> <out.ckpt>
+      FLUX.2 VAE encoder (with quant_conv) in fp16, for image editing.
 
   python convert_pipeline.py text <qwen3.5 .safetensors> <out.ckpt> <embedding.bin>
       Qwen3.5-9B text encoder (language model only): 2-D projections as q8p,
@@ -42,36 +45,60 @@ def interleave_partial(x, heads, head_dim, rotary_dim):
     return torch.cat([rotary.reshape(heads, rotary_dim, -1), x[:, rotary_dim:]], 1).reshape(shape)
 
 
-def lora(src, out):
+def lora_pairs(src):
+    """(down, up) per module of a MOSS LoRA file, alpha / rank folded into up. Reads kohya
+    files (diffusion_model.<module>.lora_down/lora_up + alpha) and PEFT files
+    (<module>.lora_A/lora_B; alpha = rank, as Moss-Image-Edit's adapter_config states)."""
     f = safe_open(src, framework="pt", device="cpu")
-    store = C.StoreWriter(out)
-    prefix = "diffusion_model."
+    keys = set(f.keys())
 
     def pair(module):
-        down = f.get_tensor(f"{prefix}{module}.lora_down.weight").float()
-        up = f.get_tensor(f"{prefix}{module}.lora_up.weight").float()
-        rank = down.shape[0]
-        alpha_key = f"{prefix}{module}.alpha"
-        alpha = f.get_tensor(alpha_key).item() if alpha_key in f.keys() else rank
-        return down, up * (alpha / rank)
+        kohya = f"diffusion_model.{module}"
+        if f"{kohya}.lora_down.weight" in keys:
+            down = f.get_tensor(f"{kohya}.lora_down.weight").float()
+            up = f.get_tensor(f"{kohya}.lora_up.weight").float()
+            rank = down.shape[0]
+            alpha = f.get_tensor(f"{kohya}.alpha").item() if f"{kohya}.alpha" in keys else rank
+            return down, up * (alpha / rank)
+        return f.get_tensor(f"{module}.lora_A").float(), f.get_tensor(f"{module}.lora_B").float()
 
+    return pair
+
+
+def lora(out, *sources):
+    """One fp16 side path per block projection for any number of LoRAs: their ranks are
+    stacked (down rows concatenated, up columns concatenated), which sums the LoRAs. q, k
+    and v are fused to match the fused qkv projection: lora_down stacks the downs, lora_up
+    is block-diagonal; q/k rows are permuted for interleaved rotary like the base weights."""
+    pairs = [lora_pairs(src) for src in sources]
+    store = C.StoreWriter(out)
     for layer in range(C.LAYERS):
         p = f"layers.{layer}.proj"
-        downs, ups = zip(*(pair(f"{p}.{n}") for n in ("q", "k", "v")))
-        rank = downs[0].shape[0]
-        up = torch.zeros(3 * C.WIDTH, 3 * rank)
-        for i, u in enumerate(ups):
-            up[i * C.WIDTH:(i + 1) * C.WIDTH, i * rank:(i + 1) * rank] = u
+        downs, ups = [], []
+        for pair in pairs:
+            for n in ("q", "k", "v"):
+                d, u = pair(f"{p}.{n}")
+                downs.append(d)
+                ups.append(u)
+        total = sum(d.shape[0] for d in downs)
+        up = torch.zeros(3 * C.WIDTH, total)
+        column = 0
+        for i, (d, u) in enumerate(zip(downs, ups)):
+            row = (i % 3) * C.WIDTH  # q, k, v of each LoRA in turn
+            up[row:row + C.WIDTH, column:column + d.shape[0]] = u
+            column += d.shape[0]
         up = C.interleave_rows(up, 0, C.HEADS)
         up = C.interleave_rows(up, C.WIDTH, C.HEADS)
         fused = {"qkv": (torch.cat(downs, 0), up)}
         for name in ("o", "ffn_up_gate", "ffn_down"):
-            fused[name] = pair(f"{p}.{name}")
+            parts = [pair(f"{p}.{name}") for pair in pairs]
+            fused[name] = (torch.cat([d for d, _ in parts], 0), torch.cat([u for _, u in parts], 1))
         for name, (down, up) in fused.items():
             for suffix, t in (("lora_down", down), ("lora_up", up)):
                 store.plain(f"__dit__[t-{p}.{name}.{suffix}-0-0]", t, tuple(t.shape))
     size = store.close()
-    print(f"wrote {out}, {size / 2**20:.0f} MB")
+    ranks = {name: d.shape[0] for name, (d, _) in fused.items()}
+    print(f"wrote {out}, {size / 2**20:.0f} MB, ranks {ranks}")
 
 
 def text(src, out, embedding_out):
@@ -171,8 +198,38 @@ def vae(src, out):
     print(f"wrote {out}, {count} decoder tensors, {size / 2**20:.0f} MB")
 
 
+def encoder(src, out):
+    f = safe_open(src, framework="pt", device="cpu")
+    store = C.StoreWriter(out)
+    count = 0
+    for key in f.keys():
+        if not key.startswith("encoder."):
+            continue
+        t = f.get_tensor(key).float()
+        module, _, kind = key.rpartition(".")
+        if t.dim() == 4:  # convolution weight [O, I, kh, kw]
+            store.plain(f"__encoder__[t-{module}-0-0]", t, tuple(t.shape))
+        elif kind == "bias" and f.get_tensor(module + ".weight").dim() == 4:
+            store.plain(f"__encoder__[t-{module}-0-1]", t, (t.numel(),))
+        else:  # group norm gain / shift, applied as separate parameters
+            name = f"{module}.{'gamma' if kind == 'weight' else 'beta'}"
+            store.plain(f"__encoder__[t-{name}-0-0]", t, (1, t.numel(), 1, 1))
+        count += 1
+    for name in ("running_mean", "running_var"):
+        store.plain(f"bn.{name}", f.get_tensor(f"bn.{name}").float(), (128,), float32=True)
+    size = store.close()
+    print(f"wrote {out}, {count} encoder tensors, {size / 2**20:.0f} MB")
+
+
 if __name__ == "__main__":
-    commands = {"lora": (lora, 2), "text": (text, 3), "vae": (vae, 2)}
+    if len(sys.argv) >= 4 and sys.argv[1] == "lora":
+        # lora <out.ckpt> <lora.safetensors>...: the old form lora <src> <out> is still accepted
+        args = sys.argv[2:]
+        if len(args) == 2 and args[1].endswith(".ckpt"):
+            args = [args[1], args[0]]
+        lora(*args)
+        sys.exit(0)
+    commands = {"text": (text, 3), "vae": (vae, 2), "encoder": (encoder, 2)}
     if len(sys.argv) < 2 or sys.argv[1] not in commands or len(sys.argv) != commands[sys.argv[1]][1] + 2:
         sys.exit(__doc__)
     commands[sys.argv[1]][0](*sys.argv[2:])

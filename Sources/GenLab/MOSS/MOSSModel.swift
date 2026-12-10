@@ -129,11 +129,14 @@ private func columns(_ x: Model.IO, rows: Int, total: Int, start: Int, count: In
   x.reshaped([rows, count], offset: [0, start], strides: [total, 1]).contiguous()
 }
 
-/// Multi-head attention over a [length, 3072] packed q|k|v projection.
+/// Multi-head attention over a [length, 3072] packed q|k|v projection. With `reference`,
+/// the queries also attend to those keys and values (an edit's reference images, computed
+/// once). Returns the attended values [length, 3072] and this sequence's keys (normed and
+/// rotated) and values, [1, length, 24, 128] each.
 private func attend(
   qkv: Model.IO, length: Int, rotary: Model.IO, bindings: MOSSBindings, prefix: String,
-  name: String
-) -> Model.IO {
+  name: String, reference: (keys: Model.IO, values: Model.IO)? = nil
+) -> (out: Model.IO, keys: Model.IO, values: Model.IO) {
   let w = MOSSConfig.width
   func heads(_ start: Int) -> Model.IO {
     columns(qkv, rows: length, total: 3 * w, start: start, count: w)
@@ -150,7 +153,109 @@ private func attend(
       name: name + "_k_norm"),
     right: rotary)
   let v = heads(2 * w)
-  return bindings.options.attentionModel()(q, k, v).reshaped([length, w])
+  var keys = k
+  var values = v
+  if let reference {
+    keys = Functional.concat(axis: 1, k, reference.keys)
+    values = Functional.concat(axis: 1, v, reference.values)
+  }
+  let out = bindings.options.attentionModel()(q, keys, values).reshaped([length, w])
+  return (out, k, v)
+}
+
+/// Ranks of the LoRA side paths (q|k|v fused, and the other projections). The 4-step
+/// LoRA alone is (384, 128); with the edit LoRA stacked, (576, 192).
+struct MOSSLoRARanks {
+  var qkv = 384
+  var other = 128
+  static let fourStep = MOSSLoRARanks()
+  static let edit = MOSSLoRARanks(qkv: 576, other: 192)
+}
+
+/// Time embedding [1, 3072] and the modulation shared by all blocks [1, 6 · 3072].
+private func mossModulation(_ b: MOSSBindings, time: Model.IO) -> (vector: Model.IO, modulation: Model.IO) {
+  let w = MOSSConfig.width
+  let timeHidden = b.dense(w, "time_embedding.0", bias: true, name: "time_0")(time)
+  let timeVector = b.dense(w, "time_embedding.2", bias: true, name: "time_2")(
+    Swish()(timeHidden.to(.Float32)).to(.Float16))
+  let modulation = b.dense(
+    6 * w, "shared_block_modulation", bias: true, name: "block_modulation")(timeVector)
+  return (timeVector, modulation)
+}
+
+/// The joint transformer blocks over a sequence [length, 3072]. Returns the new sequence
+/// and each block's keys and values. `references`, when given, are per-block keys and
+/// values the sequence also attends to.
+private func mossBlocks(
+  _ input: Model.IO, length: Int, layers: Int, rotary: Model.IO, modulation: Model.IO,
+  bindings b: MOSSBindings, lora: MOSSLoRARanks?, references: [(keys: Model.IO, values: Model.IO)]?
+) -> (Model.IO, [(keys: Model.IO, values: Model.IO)]) {
+  let w = MOSSConfig.width
+  let options = b.options
+  func mod(_ index: Int) -> Model.IO {
+    modulation.reshaped([1, w], offset: [0, index * w], strides: [6 * w, 1])
+  }
+  /// A block projection, plus the LoRA side path `up(down(x))` when loaded (fp16 Dense
+  /// models named "<source>.lora_down" / ".lora_up").
+  func projection(
+    _ count: Int, _ source: String, _ input: Model.IO,
+    transforms: [MOSSBinding.Transform] = [.identity]
+  ) -> Model.IO {
+    let base = b.dense(count, source, bias: false, name: "", transforms: transforms, quantize: true)(
+      input)
+    guard let lora else { return base }
+    let down = Dense(
+      count: source.hasSuffix(".qkv") ? lora.qkv : lora.other, noBias: true, name: source + ".lora_down")
+    let up = Dense(count: count, noBias: true, name: source + ".lora_up")
+    return base + up(down(input))
+  }
+  // Source order of the modulation: attention shift, scale, gate; FFN shift, scale, gate.
+  let attentionScale = (1 + mod(1).to(.Float32)).to(.Float16)
+  let ffnScale = (1 + mod(4).to(.Float32)).to(.Float16)
+  var x = input
+  var kv: [(keys: Model.IO, values: Model.IO)] = []
+  for layer in 0..<layers {
+    let p = "layers.\(layer)"
+    let h =
+      b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1") .* attentionScale
+      + mod(0)
+    let qkv = projection(
+      3 * w, p + ".proj.qkv", h, transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)])
+    let attended = attend(
+      qkv: qkv, length: length, rotary: rotary, bindings: b, prefix: p, name: "x",
+      reference: references?[layer])
+    kv.append((attended.keys, attended.values))
+    x = x + projection(w, p + ".proj.o", attended.out) .* mod(2)
+    let f =
+      b.norm(x, p + ".norm2", channels: w, perHead: false, name: "norm2") .* ffnScale + mod(3)
+    let upGate = projection(2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", f)
+    let ffn = MOSSConfig.ffn
+    let hidden = columns(upGate, rows: length, total: 2 * ffn, start: 0, count: ffn)
+    let gate = columns(upGate, rows: length, total: 2 * ffn, start: ffn, count: ffn)
+    x = x + projection(w, p + ".proj.ffn_down", situ(hidden, gate, fp16: options.fp16Gate)) .* mod(5)
+  }
+  return (x, kv)
+}
+
+/// An edit's reference images through every block at t = 0, attending only to each other
+/// (Moss-Image-Edit's "index_timestep_zero_text_start" layout). Their keys and values do
+/// not depend on the image being generated, so they are computed once per edit.
+/// Inputs: reference latents [tokens, 128], their rotary table [1, tokens, 1, 128] (see
+/// `mossReferenceRotary`), time sinusoid of 0 [1, 256].
+/// Outputs: keys and values of every block, [1, tokens, 24, 128] each, alternating.
+func MOSSReferenceKV(
+  tokens: Int, layers: Int = MOSSConfig.layers, lora: MOSSLoRARanks?, options: MOSSOptions = .current
+) -> Model {
+  let b = MOSSBindings(options: options)
+  let latents = Input()
+  let rotary = Input()
+  let time = Input()
+  let (_, modulation) = mossModulation(b, time: time)
+  let video = b.dense(MOSSConfig.width, "video_embedder", bias: true, name: "video_embedder")(latents)
+  let (_, kv) = mossBlocks(
+    video, length: tokens, layers: layers, rotary: rotary, modulation: modulation, bindings: b,
+    lora: lora, references: nil)
+  return Model([latents, rotary, time], kv.flatMap { [$0.keys, $0.values] })
 }
 
 /// The whole MOSS-Image transformer as one graph, the way Draw Things runs it:
@@ -163,7 +268,8 @@ private func attend(
 /// hidden state after that many blocks instead (for checking against the reference).
 func MOSSDiT(
   pixels: Int, textLength: Int, layers: Int = MOSSConfig.layers, hiddenOutput: Bool = false,
-  lora: Bool = false, options: MOSSOptions = .current
+  lora: Bool = false, loraRanks: MOSSLoRARanks = .fourStep, references: Int = 0,
+  options: MOSSOptions = .current
 ) -> (Model, [MOSSBinding]) {
   let b = MOSSBindings(options: options)
   let w = MOSSConfig.width
@@ -173,16 +279,10 @@ func MOSSDiT(
   let textRotary = Input()
   let rotary = Input()
   let time = Input()
+  // With references: each block's reference keys and values, from MOSSReferenceKV.
+  let referenceInputs = references > 0 ? (0..<layers).map { _ in (keys: Input(), values: Input()) } : []
 
-  // Time embedding and the modulation shared by all blocks.
-  let timeHidden = b.dense(w, "time_embedding.0", bias: true, name: "time_0")(time)
-  let timeVector = b.dense(w, "time_embedding.2", bias: true, name: "time_2")(
-    Swish()(timeHidden.to(.Float32)).to(.Float16))
-  let modulation = b.dense(
-    6 * w, "shared_block_modulation", bias: true, name: "block_modulation")(timeVector)
-  func mod(_ index: Int) -> Model.IO {
-    modulation.reshaped([1, w], offset: [0, index * w], strides: [6 * w, 1])
-  }
+  let (timeVector, modulation) = mossModulation(b, time: time)
 
   // Embedders and the two text refinement blocks.
   let video = b.dense(w, "video_embedder", bias: true, name: "video_embedder")(latents)
@@ -198,51 +298,20 @@ func MOSSDiT(
       + b.dense(w, p + ".proj", bias: true, name: "text_out")(
         attend(
           qkv: qkv, length: textLength, rotary: textRotary, bindings: b, prefix: p,
-          name: "text"))
+          name: "text"
+        ).out)
     let y = b.norm(text, p + ".norm2", channels: w, perHead: false, name: "text_norm2")
     let hidden = b.dense(MOSSConfig.ffn, p + ".ffn_up", bias: true, name: "text_ffn_up")(y)
     let gate = b.dense(MOSSConfig.ffn, p + ".ffn_gate", bias: true, name: "text_ffn_gate")(y)
     text = text + b.dense(w, p + ".ffn_down", bias: true, name: "text_ffn_down")(situ(hidden, gate, fp16: options.fp16Gate))
   }
 
-  /// A block projection, plus the few-step LoRA side path `up(down(x))` when loaded
-  /// (fp16 Dense models named "<source>.lora_down" / ".lora_up").
-  func projection(
-    _ count: Int, _ source: String, _ input: Model.IO,
-    transforms: [MOSSBinding.Transform] = [.identity]
-  ) -> Model.IO {
-    let base = b.dense(count, source, bias: false, name: "", transforms: transforms, quantize: true)(
-      input)
-    guard lora else { return base }
-    let down = Dense(count: source.hasSuffix(".qkv") ? 384 : 128, noBias: true, name: source + ".lora_down")
-    let up = Dense(count: count, noBias: true, name: source + ".lora_up")
-    return base + up(down(input))
-  }
-
   // Transformer blocks over the joint [image; text] sequence.
-  // Source order of the modulation: attention shift, scale, gate; FFN shift, scale, gate.
-  let attentionScale = (1 + mod(1).to(.Float32)).to(.Float16)
-  let ffnScale = (1 + mod(4).to(.Float32)).to(.Float16)
-  var x = Functional.concat(axis: 0, video, text)
-  for layer in 0..<layers {
-    let p = "layers.\(layer)"
-    let h =
-      b.norm(x, p + ".norm1", channels: w, perHead: false, name: "norm1") .* attentionScale
-      + mod(0)
-    let qkv = projection(
-      3 * w, p + ".proj.qkv", h, transforms: [.qkRows(rowStart: 0), .qkRows(rowStart: w)])
-    let attended = attend(
-      qkv: qkv, length: length, rotary: rotary, bindings: b, prefix: p, name: "x")
-    x = x + projection(w, p + ".proj.o", attended) .* mod(2)
-    let f =
-      b.norm(x, p + ".norm2", channels: w, perHead: false, name: "norm2") .* ffnScale + mod(3)
-    let upGate = projection(2 * MOSSConfig.ffn, p + ".proj.ffn_up_gate", f)
-    let ffn = MOSSConfig.ffn
-    let hidden = columns(upGate, rows: length, total: 2 * ffn, start: 0, count: ffn)
-    let gate = columns(upGate, rows: length, total: 2 * ffn, start: ffn, count: ffn)
-    x = x + projection(w, p + ".proj.ffn_down", situ(hidden, gate, fp16: options.fp16Gate)) .* mod(5)
-  }
-  let inputs = [latents, context, textRotary, rotary, time]
+  let (x, _) = mossBlocks(
+    Functional.concat(axis: 0, video, text), length: length, layers: layers, rotary: rotary,
+    modulation: modulation, bindings: b, lora: lora ? loraRanks : nil,
+    references: referenceInputs.isEmpty ? nil : referenceInputs.map { ($0.keys as Model.IO, $0.values as Model.IO) })
+  let inputs = [latents, context, textRotary, rotary, time] + referenceInputs.flatMap { [$0.keys, $0.values] }
   if hiddenOutput {
     return (Model(inputs, [x]), b.all)
   }
@@ -264,27 +333,49 @@ func MOSSDiT(
 /// Rotary table [1, length, 1, 128] with interleaved (cos, sin) pairs, image tokens
 /// first then text, matching the reference's (r, f, h, w) coordinates.
 func mossRotary(grid: Int, textLength: Int, textOnly: Bool = false) -> Tensor<Float16> {
-  let pixels = textOnly ? 0 : grid * grid
-  let length = pixels + textLength
-  var table = Tensor<Float16>(.CPU, .NHWC(1, length, 1, 128))
+  mossRotary(gridHeight: grid, gridWidth: grid, textLength: textLength, textOnly: textOnly)
+}
+
+/// Rotary table for a gridHeight x gridWidth image followed by the text: coordinates
+/// (r, f, h, w) = (0, text length, row, column) for the image (rows and columns centered),
+/// (0, i, 0, 0) for text token i.
+func mossRotary(gridHeight: Int, gridWidth: Int, textLength: Int, textOnly: Bool = false)
+  -> Tensor<Float16>
+{
+  let pixels = textOnly ? 0 : gridHeight * gridWidth
+  let halfH = Double(gridHeight - 1) / 2
+  let halfW = Double(gridWidth - 1) / 2
+  let coordinates = (0..<(pixels + textLength)).map { token -> [Double] in
+    token < pixels
+      ? [0, Double(textLength), Double(token / gridWidth) - halfH, Double(token % gridWidth) - halfW]
+      : [0, Double(token - pixels), 0, 0]
+  }
+  return mossRotaryTable(coordinates)
+}
+
+/// Rotary table for reference image `index` (0-based) of an edit, as Moss-Image-Edit places
+/// them: (r, f, h, w) = (index + 1, 0, row, column), rows and columns centered.
+func mossReferenceRotary(gridHeight: Int, gridWidth: Int, index: Int = 0) -> Tensor<Float16> {
+  let halfH = Double(gridHeight - 1) / 2
+  let halfW = Double(gridWidth - 1) / 2
+  return mossRotaryTable(
+    (0..<(gridHeight * gridWidth)).map {
+      [Double(index + 1), 0, Double($0 / gridWidth) - halfH, Double($0 % gridWidth) - halfW]
+    })
+}
+
+/// [1, tokens, 1, 128] interleaved (cos, sin): 16 bands on each of the 4 axes.
+private func mossRotaryTable(_ coordinates: [[Double]]) -> Tensor<Float16> {
+  var table = Tensor<Float16>(.CPU, .NHWC(1, coordinates.count, 1, 128))
   var bands = [Double](repeating: 0, count: 16)
   for band in 0..<16 {
     // The reference builds frequencies in fp32: 1 / base ** (band / 16).
     bands[band] = Double(1 / Float(pow(10_000, Double(Float(band) / 16))))
   }
-  let half = Double(grid - 1) / 2
-  for token in 0..<length {
-    let coordinates: [Double]
-    if token < pixels {
-      coordinates = [
-        0, Double(textLength), Double(token / grid) - half, Double(token % grid) - half,
-      ]
-    } else {
-      coordinates = [0, Double(token - pixels), 0, 0]
-    }
+  for (token, position) in coordinates.enumerated() {
     for axis in 0..<4 {
       for band in 0..<16 {
-        let angle = Float(coordinates[axis] * bands[band])
+        let angle = Float(position[axis] * bands[band])
         let pair = axis * 16 + band
         table[0, token, 0, 2 * pair] = Float16(cos(angle))
         table[0, token, 0, 2 * pair + 1] = Float16(sin(angle))
