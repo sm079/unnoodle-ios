@@ -102,13 +102,7 @@ enum MOSSPipeline {
         path(textStore).path, flags: .readOnly, externalStore: path(textData).path
       ) { store in
         do {
-          let inputs: [DynamicGraph.AnyTensor] = [
-            graph.variable(embeddings.toGPU(0)),
-            graph.variable(qwen35Rotary(length: length).toGPU(0)),
-            graph.variable(Tensor<Float>(Array(repeating: 0, count: 32 * 128 * 128), .CPU, .HWC(32, 128, 128)).toGPU(0)),
-            graph.variable(Tensor<Float16>(Array(repeating: 0, count: 3 * 8_192), .CPU, .NHWC(1, 3, 1, 8_192)).toGPU(0)),
-            graph.variable(qwen35LowerTriangles().toGPU(0)),
-          ]
+          let inputs = textInputs(graph: graph, embeddings: embeddings)
           var t = Date()
           let model = Qwen35TextEncoder(length: length)
           model.compile(inputs: inputs)
@@ -131,6 +125,19 @@ enum MOSSPipeline {
     log(stageLog)
     log("text: \(length) tokens")
     return hidden!
+  }
+
+  /// Text encoder inputs: embeddings, rotary table, zero delta-rule state, conv padding
+  /// and the lower-triangle masks.
+  static func textInputs(graph: DynamicGraph, embeddings: Tensor<Float16>) -> [DynamicGraph.AnyTensor] {
+    let length = embeddings.shape[0]
+    return [
+      graph.variable(embeddings.toGPU(0)),
+      graph.variable(qwen35Rotary(length: length).toGPU(0)),
+      graph.variable(Tensor<Float>(Array(repeating: 0, count: 32 * 128 * 128), .CPU, .HWC(32, 128, 128)).toGPU(0)),
+      graph.variable(Tensor<Float16>(Array(repeating: 0, count: 3 * 8_192), .CPU, .NHWC(1, 3, 1, 8_192)).toGPU(0)),
+      graph.variable(qwen35LowerTriangles().toGPU(0)),
+    ]
   }
 
   /// Samples latents [pixels, 128] with the DiT (+ LoRA if present).
