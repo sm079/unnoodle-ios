@@ -123,10 +123,23 @@ struct PaintMask: Equatable {
   }
 }
 
+/// A queued run: everything it needs, captured when it was queued.
+struct Job: Identifiable {
+  let id = UUID()
+  let mode: Mode
+  let kind: WorkflowKind
+  let model: ImageModel
+  let prompt: String
+  let settings: RunSettings
+  let photo: UIImage?
+  let region: RegionMask?
+  let estimate: Double
+  let aspect: CGFloat
+}
+
 /// The run in flight, as the library's live card shows it.
 struct LiveRun {
-  var mode: Mode
-  var kind: WorkflowKind
+  var job: Job
   var started = Date()
   var estimate: Double
   var seed: UInt64
@@ -225,38 +238,57 @@ final class Studio {
     }
   }
 
-  // MARK: Runs
+  // MARK: Queue
 
-  func generate() {
-    guard !running, blocker == nil else { return }
+  /// Adds a job with a snapshot of the composer (prompt, settings, photo, mask); jobs run
+  /// one after another.
+  func enqueue() {
+    guard blocker == nil else { return }
     failure = nil
-    let kind = kind
     var runSettings = settings[kind]
     if runSettings.randomSeed {
       runSettings.sampler.seed = .random(in: 0..<1_000_000)
       settings[kind] = runSettings
     }
-    let prompt = prompt
-    let model = model
-    let mode = mode
-    let source = mode == .create ? nil : photo?.cgImage
-    let region = mode == .paint ? mask.region(aspect: (photo?.size.width ?? 1) / max(photo?.size.height ?? 1, 1)) : nil
-    let engine = settings.engine
-    let progress = RunProgress()
-    self.progress = progress
+    let photo = mode == .create ? nil : photo
     let aspect: CGFloat =
       mode == .create
       ? CGFloat(runSettings.width) / CGFloat(max(runSettings.height, 1))
       : (photo.map { $0.size.width / max($0.size.height, 1) } ?? 1)
-    run = LiveRun(
-      mode: mode, kind: kind, estimate: estimate, seed: runSettings.sampler.seed,
-      preview: mode == .create ? nil : photo, aspect: aspect)
+    queue.append(
+      Job(
+        mode: mode, kind: kind, model: model, prompt: prompt, settings: runSettings, photo: photo,
+        region: mode == .paint ? mask.region(aspect: aspect) : nil, estimate: estimate, aspect: aspect))
+    startNext()
+  }
+
+  /// Jobs waiting to run, in order.
+  private(set) var queue: [Job] = []
+
+  /// Removes a waiting job, or stops the running one after its current step.
+  func cancel(_ id: UUID) {
+    if run?.job.id == id {
+      progress?.cancel()
+      run?.cancelling = true
+    } else {
+      queue.removeAll { $0.id == id }
+    }
+  }
+
+  private func startNext() {
+    guard run == nil, !queue.isEmpty else { return }
+    let job = queue.removeFirst()
+    let progress = RunProgress()
+    self.progress = progress
+    run = LiveRun(job: job, estimate: job.estimate, seed: job.settings.sampler.seed, preview: job.photo, aspect: job.aspect)
     progress.onUpdate = { update in Task { @MainActor [weak self] in self?.run?.update = update } }
     progress.onPreview = { image in
       let ui = UIImage(cgImage: image)
       Task { @MainActor [weak self] in self?.run?.latest = ui }
     }
     UIApplication.shared.isIdleTimerDisabled = true
+    let engine = settings.engine
+    let source = job.photo?.cgImage
 
     Task.detached(priority: .userInitiated) {
       let live = ReportStore.LiveReport(kind: "generate")
@@ -265,18 +297,18 @@ final class Studio {
       var outcome: Result<ImageResult, Error>
       RunProgress.current = progress
       engine.apply()
-      log("workflow: \(kind.title)")
+      log("workflow: \(job.kind.title)")
       do {
         let result: ImageResult
-        if let source, let region {
+        if let source, let region = job.region {
           result = try Workflows.run(
-            Workflows.Repaint(image: source, region: region, prompt: prompt, settings: runSettings), log: log)
+            Workflows.Repaint(image: source, region: region, prompt: job.prompt, settings: job.settings), log: log)
         } else if let source {
           result = try Workflows.run(
-            Workflows.InstructionEdit(image: source, prompt: prompt, region: nil, settings: runSettings), log: log)
+            Workflows.InstructionEdit(image: source, prompt: job.prompt, region: nil, settings: job.settings), log: log)
         } else {
           result = try Workflows.run(
-            Workflows.TextToImage(model: model, prompt: prompt, settings: runSettings), log: log)
+            Workflows.TextToImage(model: job.model, prompt: job.prompt, settings: job.settings), log: log)
         }
         outcome = .success(result)
       } catch {
@@ -286,15 +318,11 @@ final class Studio {
       EngineChoices.reset()
       RunProgress.current = nil
       let url = live.finish()
-      await MainActor.run { [outcome] in
-        self.finish(outcome, kind: kind, prompt: prompt, settings: runSettings, log: url)
-      }
+      await MainActor.run { [outcome] in self.finish(outcome, job: job, log: url) }
     }
   }
 
-  private func finish(
-    _ outcome: Result<ImageResult, Error>, kind: WorkflowKind, prompt: String, settings: RunSettings, log: URL?
-  ) {
+  private func finish(_ outcome: Result<ImageResult, Error>, job: Job, log: URL?) {
     lastLog = log
     run = nil
     progress = nil
@@ -303,16 +331,12 @@ final class Studio {
     case .success(let result):
       history.add(
         HistoryRecord(
-          file: result.file.lastPathComponent, date: Date(), prompt: prompt, kind: kind, width: result.image.width,
-          height: result.image.height, seconds: result.seconds, settings: settings))
+          file: result.file.lastPathComponent, date: Date(), prompt: job.prompt, kind: job.kind,
+          width: result.image.width, height: result.image.height, seconds: result.seconds, settings: job.settings))
     case .failure(let error):
       if !(error is RunCancelled) { failure = "\(error)" }
     }
-  }
-
-  func cancel() {
-    progress?.cancel()
-    run?.cancelling = true
+    startNext()
   }
 
   // MARK: Seed
@@ -353,7 +377,7 @@ final class Studio {
     reuse(record)
     if let kind = record.kind { settings[kind].randomSeed = true }
     if record.kind == .edit || record.kind == .repaint { return }
-    generate()
+    enqueue()
   }
 
   // MARK: Models

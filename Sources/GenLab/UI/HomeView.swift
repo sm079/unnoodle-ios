@@ -133,7 +133,10 @@ private struct LibraryView: View {
         .buttonStyle(.plain)
       }
       if let run = studio.run {
-        LiveRunCard(run: run)
+        LiveRunCard(run: run) { studio.cancel(run.job.id) }
+      }
+      ForEach(Array(studio.queue.enumerated()), id: \.element.id) { i, job in
+        QueuedCard(job: job, position: i + 1) { studio.cancel(job.id) }
       }
       if let failure = studio.failure {
         FailureCard(message: failure, log: studio.lastLog) { studio.failure = nil }
@@ -294,6 +297,7 @@ private struct FailureCard: View {
 /// The run in flight: the live preview at the output's shape, with progress on top.
 private struct LiveRunCard: View {
   let run: LiveRun
+  var stop: () -> Void
   @Environment(Appearance.self) private var appearance
 
   var body: some View {
@@ -310,7 +314,19 @@ private struct LiveRunCard: View {
             OverlayTag(text: status, strong: true)
             if run.update.promptCached { OverlayTag(text: "prompt cached", symbol: "bolt.fill") }
             Spacer()
-            if run.cancelling { OverlayTag(text: "stopping after this step") }
+            Button(action: stop) {
+              HStack(spacing: 5) {
+                Image(systemName: run.cancelling ? "hourglass" : "stop.fill").font(.system(size: 10, weight: .bold))
+                Text(run.cancelling ? "Stopping…" : "Stop").font(.geist(12, .semibold))
+              }
+              .foregroundStyle(.white)
+              .padding(.horizontal, 10)
+              .frame(height: 30)
+              .background(.ultraThinMaterial, in: .rounded(Radius.chip))
+              .environment(\.colorScheme, .dark)
+            }
+            .buttonStyle(.plain)
+            .disabled(run.cancelling)
           }
           .padding(8)
         }
@@ -365,6 +381,41 @@ private struct LiveRunCard: View {
   private func clock(_ seconds: Double) -> String {
     let s = Int(seconds.rounded())
     return String(format: "%d:%02d", s / 60, s % 60)
+  }
+}
+
+/// A job waiting its turn.
+private struct QueuedCard: View {
+  let job: Job
+  let position: Int
+  var remove: () -> Void
+
+  var body: some View {
+    HStack(spacing: 10) {
+      ZStack {
+        if let photo = job.photo {
+          Image(uiImage: photo).resizable().scaledToFill()
+        } else {
+          Palette.chip
+          Text("\(position)").font(.geistMono(14, .semibold)).foregroundStyle(Palette.fg)
+        }
+      }
+      .frame(width: 38, height: 38)
+      .clipShape(.rounded(Radius.inner))
+      VStack(alignment: .leading, spacing: 2) {
+        Text("queued · \(job.mode == .create ? job.model.rawValue : job.mode.title) · ~\(Int(job.estimate.rounded())) s")
+          .font(.geistMono(10.5)).foregroundStyle(Palette.muted)
+        Text(job.prompt).font(.geist(14, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
+      }
+      Spacer(minLength: 0)
+      Button(action: remove) {
+        Image(systemName: "xmark").font(.system(size: 12, weight: .bold)).foregroundStyle(Palette.muted)
+          .frame(width: 34, height: 34).contentShape(.rect)
+      }
+      .buttonStyle(.plain)
+    }
+    .padding(6)
+    .panel()
   }
 }
 

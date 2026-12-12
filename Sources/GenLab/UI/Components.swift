@@ -114,8 +114,8 @@ struct ChipLabel: View {
   var body: some View {
     HStack(spacing: 7) {
       if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .semibold)) }
-      if let title { Text(title).font(.geist(13, .semibold)) }
-      if let detail { Text(detail).font(.geist(13, .medium)).foregroundStyle(Palette.muted) }
+      if let title { Text(title).font(.geist(13, .semibold)).lineLimit(1) }
+      if let detail { Text(detail).font(.geist(13, .medium)).foregroundStyle(Palette.muted).lineLimit(1) }
     }
     .foregroundStyle(on ? appearance.accent.solid : Palette.fg)
     .padding(.horizontal, title == nil ? 0 : 12)

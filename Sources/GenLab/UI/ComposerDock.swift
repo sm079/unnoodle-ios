@@ -24,7 +24,6 @@ struct ComposerDock: View {
           items: Mode.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbol) },
           selection: $studio.mode, height: 54)
           .frame(width: 176)
-          .disabled(studio.running)
         actionButton
       }
       .frame(height: 62)
@@ -77,7 +76,6 @@ struct ComposerDock: View {
         Button { studio.setPhoto(nil) } label: { SquareIcon(symbol: "xmark") }
           .buttonStyle(.plain)
       }
-      .disabled(studio.running)
     } else {
       HStack(spacing: 6) {
         PhotosPicker(selection: $photoItem, matching: .images) {
@@ -96,7 +94,6 @@ struct ComposerDock: View {
           .buttonStyle(.plain)
         }
       }
-      .disabled(studio.running)
     }
   }
 
@@ -112,10 +109,10 @@ struct ComposerDock: View {
         .focused($focused)
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) { chips }
+      HStack(spacing: 6) {
+        chips
+        Spacer(minLength: 0)
       }
-      .scrollClipDisabled()
     }
     .padding(.horizontal, 10)
     .padding(.top, 12)
@@ -125,7 +122,6 @@ struct ComposerDock: View {
       RoundedRectangle(cornerRadius: Radius.panel + 4, style: .continuous)
         .fill(focused ? appearance.accent.ring : .clear).padding(-4)
     )
-    .disabled(studio.running)
     .animation(.easeOut(duration: 0.2), value: focused)
   }
 
@@ -144,11 +140,11 @@ struct ComposerDock: View {
       PhotosPicker(selection: $photoItem, matching: .images) { ChipLabel(symbol: "plus") }
         .buttonStyle(.plain)
       Button { sheet = .model } label: {
-        ChipLabel(symbol: "square.stack.3d.up", title: studio.model.rawValue, detail: "›")
+        ChipLabel(symbol: "square.stack.3d.up", title: studio.model.rawValue)
       }
       .buttonStyle(.plain)
       Button { sheet = .shape } label: {
-        ChipLabel(symbol: "rectangle", title: ShapeSheet.ratioName(s.width, s.height), detail: "· \(ShapeSheet.resolutionName(s.width, s.height))")
+        ChipLabel(title: ShapeSheet.ratioName(s.width, s.height), detail: ShapeSheet.resolutionName(s.width, s.height))
       }
       .buttonStyle(.plain)
     case .edit:
@@ -156,14 +152,14 @@ struct ComposerDock: View {
         .buttonStyle(.plain)
     case .paint:
       Button { if studio.photo != nil { showingMask = true } } label: {
-        ChipLabel(symbol: "paintbrush.pointed", title: "Marked area", on: !studio.mask.isEmpty)
+        ChipLabel(symbol: "paintbrush.pointed", title: "Mask", on: !studio.mask.isEmpty)
       }
       .buttonStyle(.plain)
       Button { sheet = .shape } label: { ChipLabel(symbol: "rectangle", title: "\(s.size)") }
         .buttonStyle(.plain)
     }
     Button { sheet = .seed } label: {
-      ChipLabel(symbol: "dice", title: s.randomSeed ? "Random" : "\(s.sampler.seed)", on: !s.randomSeed)
+      ChipLabel(symbol: s.randomSeed ? "dice" : "lock.fill", on: !s.randomSeed)
     }
     .buttonStyle(.plain)
     Button { sheet = .advanced } label: { ChipLabel(symbol: "slider.horizontal.3") }
@@ -174,37 +170,26 @@ struct ComposerDock: View {
 
   private var actionButton: some View {
     Button {
-      if studio.running {
-        studio.cancel()
-      } else {
-        focused = false
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        studio.generate()
-      }
+      focused = false
+      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+      studio.enqueue()
     } label: {
       VStack(spacing: 5) {
-        Text(studio.running ? "CANCEL" : studio.mode.action)
-          .font(.geist(16, .heavy))
-          .tracking(1.3)
-        Text(subtitle)
-          .font(.geist(12, .semibold))
-          .opacity(0.75)
-          .lineLimit(1)
+        Text("QUEUE").font(.geist(16, .heavy)).tracking(1.3)
+        Text(subtitle).font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
       }
     }
-    .buttonStyle(RaisedButtonStyle(accent: appearance.accent, dark: studio.running))
-    .disabled(!studio.running && studio.blocker != nil)
-    .opacity(!studio.running && studio.blocker != nil ? 0.55 : 1)
+    .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+    .disabled(studio.blocker != nil)
+    .opacity(studio.blocker != nil ? 0.55 : 1)
   }
 
   private var subtitle: String {
-    if let run = studio.run {
-      if run.cancelling { return "stopping…" }
-      return run.update.steps > 0 ? "stops after step \(max(run.update.step, 1))" : "stops at the next step"
-    }
     if let blocker = studio.blocker { return blocker }
-    let name = studio.mode == .create ? studio.model.rawValue : "MOSS"
-    return "\(name) · about \(Int(studio.estimate.rounded())) s"
+    let name = studio.mode == .create ? studio.model.rawValue : studio.mode.title
+    let ahead = studio.queue.count + (studio.running ? 1 : 0)
+    let time = "~\(Int(studio.estimate.rounded())) s"
+    return ahead > 0 ? "\(name) · after \(ahead)" : "\(name) · \(time)"
   }
 
   private func load(_ item: PhotosPickerItem?) {
