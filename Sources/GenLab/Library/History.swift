@@ -15,6 +15,11 @@ struct HistoryRecord: Codable, Identifiable, Equatable {
   var height: Int
   var seconds: Double?
   var settings: RunSettings?
+  /// The workflow that made it (id and name as they were then).
+  var workflowID: String?
+  var workflowName: String?
+  /// Tags the user gave it; projects are "project:<name>".
+  var tags: [String]?
 
   var model: ImageModel { kind == .anima ? .anima : .moss }
 
@@ -67,6 +72,12 @@ final class History {
 
   func add(_ record: HistoryRecord) {
     records.insert(record, at: 0)
+    save()
+  }
+
+  func update(_ record: HistoryRecord) {
+    guard let i = records.firstIndex(where: { $0.id == record.id }) else { return }
+    records[i] = record
     save()
   }
 

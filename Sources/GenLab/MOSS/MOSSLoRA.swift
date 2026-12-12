@@ -7,6 +7,15 @@ struct LoRA: Codable, Hashable {
   var strength: Float = 1
 }
 
+extension LoRA {
+  private enum Keys: String, CodingKey { case file, strength }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    file = try c.decode(String.self, forKey: .file)
+    strength = try c.decodeIfPresent(Float.self, forKey: .strength) ?? 1
+  }
+}
+
 extension MOSSPipeline {
   /// The DiT's LoRA side-path ranks for these files stacked: each file's ranks, read from
   /// its first block, added up.

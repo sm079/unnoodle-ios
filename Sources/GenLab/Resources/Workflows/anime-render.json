@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "id": "anime-render",
+  "name": "Anime render",
+  "icon": "sparkles.rectangle.stack",
+  "color": "#FF6FAE",
+  "tags": ["anima", "t2i"],
+  "tagColors": { "anima": "#FF6FAE" },
+  "version": 1,
+  "task": "text-to-image",
+  "model": "anima",
+  "sampling": { "sampler": "euler", "schedule": "simple", "steps": 8, "shift": 3 },
+  "output": { "width": 1024, "height": 1024 }
+}

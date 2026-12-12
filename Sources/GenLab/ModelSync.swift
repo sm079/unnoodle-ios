@@ -7,13 +7,13 @@ import Foundation
 /// folder are copied in; unchanged ones are skipped.
 enum ModelSync {
   /// Component folders of the share folder (and of the models folder on the phone).
-  static let folders = ["unet", "te", "vae", "loras"]
+  static let folders = ["unet", "te", "vae", "loras", "workflows"]
 
   /// Files copied from the share folder: converted models and check references.
   static func isModelFile(_ name: String) -> Bool {
     name.hasSuffix(".ckpt") || name.hasSuffix(".ckpt-tensordata") || name.hasSuffix(".bin")
       || (name.hasSuffix(".json") && name.contains("tokenizer"))
-      || name.hasSuffix("-reference.safetensors")
+      || name.hasSuffix("-reference.safetensors") || WorkflowLibrary.isWorkflowFile(name)
   }
 
   private static var bookmarkFile: URL {

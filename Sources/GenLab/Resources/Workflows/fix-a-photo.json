@@ -1,0 +1,19 @@
+{
+  "format": 1,
+  "id": "fix-a-photo",
+  "name": "Fix a photo",
+  "icon": "wand.and.stars",
+  "color": "#FFB547",
+  "tags": ["moss", "edit"],
+  "tagColors": { "moss": "#3DDC97", "edit": "#FFB547" },
+  "version": 1,
+  "task": "edit",
+  "model": "moss",
+  "sampling": { "sampler": "euler", "schedule": "snapped", "steps": 4, "shift": 5 },
+  "loras": [
+    { "file": "loras/moss_image_4step_lora_f16.ckpt", "strength": 1 },
+    { "file": "loras/moss_image_edit_lora_f16.ckpt", "strength": 1 }
+  ],
+  "output": { "size": 768 },
+  "reference": 512
+}
