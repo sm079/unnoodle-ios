@@ -26,7 +26,6 @@ struct ComposerDock: View {
 
   var body: some View {
     VStack(spacing: 6) {
-      if let workflow = studio.workflow, !studio.missingFiles.isEmpty { missingNote(workflow) }
       composer
       HStack(spacing: 6) {
         Button(action: showWorkflows) { WorkflowChip(workflow: studio.workflow, missing: !studio.missingFiles.isEmpty) }
@@ -56,23 +55,6 @@ struct ComposerDock: View {
         MaskEditor(photo: photo, mask: $studio.mask).environment(appearance)
       }
     }
-  }
-
-  // MARK: Missing model
-
-  private func missingNote(_ workflow: WorkflowFile) -> some View {
-    HStack(spacing: 10) {
-      IconTile(symbol: "cpu", small: true)
-      VStack(alignment: .leading, spacing: 2) {
-        Text("\(workflow.modelName) isn’t in your models folder").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg)
-        Text(studio.missingFiles.joined(separator: " · ")).font(.geistMono(10.5)).foregroundStyle(Palette.muted)
-          .lineLimit(2)
-      }
-      Spacer(minLength: 0)
-    }
-    .padding(10)
-    .background(Palette.danger.opacity(0.08), in: .rounded(Radius.panel))
-    .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.danger.opacity(0.3)))
   }
 
   // MARK: Prompt and chips
@@ -261,7 +243,7 @@ struct ComposerDock: View {
       Button(action: linkFolder) {
         VStack(spacing: 5) {
           Text("CHOOSE FOLDER").font(.geist(15, .heavy)).tracking(1.1)
-          Text("to find \(wf.modelName)").font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+          Text("\(wf.modelName) not found").font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
         }
       }
       .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
@@ -307,12 +289,28 @@ struct WorkflowChip: View {
 
   var body: some View {
     HStack(spacing: 9) {
-      if let workflow { WorkflowIcon(workflow: workflow, size: 32) } else { IconTile(symbol: "questionmark", small: true) }
+      Group {
+        if let workflow { WorkflowIcon(workflow: workflow, size: 32) } else { IconTile(symbol: "questionmark", small: true) }
+      }
+      .overlay(alignment: .topTrailing) {
+        if missing {
+          Image(systemName: "exclamationmark")
+            .font(.system(size: 8, weight: .black))
+            .foregroundStyle(.white)
+            .frame(width: 15, height: 15)
+            .background(Palette.danger, in: .circle)
+            .overlay(Circle().strokeBorder(Palette.panel, lineWidth: 2))
+            .offset(x: 5, y: -5)
+        }
+      }
       VStack(alignment: .leading, spacing: 2) {
-        if missing { TagPill(text: "model missing", color: Palette.danger, small: true) }
         if let parts = workflow?.nameParts {
           Text(parts.title).font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
-          if let task = parts.task { Text(task).font(.geistMono(10.5)).foregroundStyle(Palette.muted).lineLimit(1) }
+          if missing {
+            Text("model missing").font(.geistMono(10.5)).foregroundStyle(Palette.danger).lineLimit(1)
+          } else if let task = parts.task {
+            Text(task).font(.geistMono(10.5)).foregroundStyle(Palette.muted).lineLimit(1)
+          }
         } else {
           Text("Choose a workflow").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg)
         }
@@ -323,7 +321,7 @@ struct WorkflowChip: View {
     .padding(.leading, 6)
     .padding(.trailing, 10)
     .frame(maxHeight: .infinity)
-    .panel(outline: missing ? Palette.danger.opacity(0.45) : Palette.line)
+    .panel()
     .contentShape(.rounded(Radius.panel))
   }
 }

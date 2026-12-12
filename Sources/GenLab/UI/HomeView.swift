@@ -385,7 +385,7 @@ private struct EmptyLibrary: View {
     VStack(spacing: 12) {
       IconTile(symbol: "sparkles")
       Text("Your images will appear here").font(.geist(15, .semibold)).foregroundStyle(Palette.fg)
-      Text("Write a prompt below and press Generate.").font(.geist(13)).foregroundStyle(Palette.muted)
+      Text("Write a prompt below and press Queue.").font(.geist(13)).foregroundStyle(Palette.muted)
     }
     .frame(maxWidth: .infinity)
     .padding(.vertical, 80)

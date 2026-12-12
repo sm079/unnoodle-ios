@@ -109,7 +109,7 @@ final class Appearance {
     didSet { UserDefaults.standard.set(accent.rawValue, forKey: "accent") }
   }
   init() {
-    accent = UserDefaults.standard.string(forKey: "accent").flatMap(Accent.init(rawValue:)) ?? .chrome
+    accent = UserDefaults.standard.string(forKey: "accent").flatMap(Accent.init(rawValue:)) ?? .lemon
   }
 }
 

@@ -393,7 +393,8 @@ final class Studio {
         self.syncing = false
         self.workflows.load()
         self.modelsVersion += 1
-        self.notice = ModelSync.hasFolder ? nil : "No models folder linked yet. Tap to choose it."
+        // Only sync progress is shown; a missing folder is handled by the composer's button.
+        self.notice = nil
         if self.workflow == nil { self.selectedID = self.workflows.all.first?.id }
       }
     }
