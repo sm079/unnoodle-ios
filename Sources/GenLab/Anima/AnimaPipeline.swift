@@ -178,6 +178,9 @@ enum AnimaPipeline {
           graph.variable(animaTimeSinusoid(sigma).toGPU(0)), contextVariable, rotary
         )[0].as(of: Float16.self).rawValue.toCPU()
         let v = unpatchify(out, height: h, width: w)
+        if let progress = RunProgress.current, progress.wantsPreview {
+          progress.preview(LatentPreview.anima(LatentPreview.denoised(x, velocity: v, sigma: sigma), height: h, width: w))
+        }
         Sampling.step(&x, velocity: v, from: sigma, to: schedule[step + 1], sampler: settings.sampler)
         RunProgress.current?.step(step + 1, of: steps)
         log("step \(step + 1)/\(steps): " + String(format: "%.1f s", Date().timeIntervalSince(t0)))

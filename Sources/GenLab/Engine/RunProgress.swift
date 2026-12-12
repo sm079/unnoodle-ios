@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// Progress and cancellation for the run in flight. A run sets `current`; workflows report
@@ -8,6 +9,8 @@ final class RunProgress: @unchecked Sendable {
     var stage = ""
     var step = 0
     var steps = 0
+    /// The prompt's encoding was reused from an earlier run.
+    var promptCached = false
   }
 
   /// The run in flight, if any.
@@ -18,6 +21,9 @@ final class RunProgress: @unchecked Sendable {
   private var state = Update()
   /// Called on the running thread after every change.
   var onUpdate: ((Update) -> Void)?
+  /// Called on the running thread with a cheap preview after each step; nil skips them.
+  var onPreview: ((CGImage) -> Void)?
+  var wantsPreview: Bool { onPreview != nil }
 
   var isCancelled: Bool { lock.withLock { cancelled } }
 
@@ -38,6 +44,18 @@ final class RunProgress: @unchecked Sendable {
       return state
     }
     onUpdate?(update)
+  }
+
+  func markPromptCached() {
+    let update = lock.withLock {
+      state.promptCached = true
+      return state
+    }
+    onUpdate?(update)
+  }
+
+  func preview(_ image: CGImage?) {
+    if let image { onPreview?(image) }
   }
 
   func checkCancelled() throws {

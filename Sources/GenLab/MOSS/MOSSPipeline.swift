@@ -51,6 +51,7 @@ enum MOSSPipeline {
       let entry = encodedPrompts.remove(at: index)
       encodedPrompts.append(entry)
       log("text: \(entry.hidden.shape[0]) tokens (same prompt as before, reused)")
+      RunProgress.current?.markPromptCached()
       return entry.hidden
     }
     let hidden = try encodeUncached(prompt: prompt, warm: warm, log: log)
@@ -258,7 +259,13 @@ enum MOSSPipeline {
             let velocity = model(inputs: stepInputs[0], Array(stepInputs.dropFirst()))[0]
               .as(of: Float16.self).rawValue.toCPU()
             if reference != nil { log("velocity step \(step + 1): " + Parity.stats(velocity)) }
-            Sampling.step(&x, velocity: velocity, from: sigmas[step], to: sigmas[step + 1], sampler: settings.sampler)
+            let v = Parity.floats(velocity)
+            if let progress = RunProgress.current, progress.wantsPreview {
+              progress.preview(
+                LatentPreview.moss(
+                  LatentPreview.denoised(x, velocity: v, sigma: sigmas[step]), gridHeight: gridHeight, gridWidth: gridWidth))
+            }
+            Sampling.step(&x, velocity: v, from: sigmas[step], to: sigmas[step + 1], sampler: settings.sampler)
             RunProgress.current?.step(step + 1, of: sigmas.count - 1)
             log(
               "step \(step + 1)/\(sigmas.count - 1): "
