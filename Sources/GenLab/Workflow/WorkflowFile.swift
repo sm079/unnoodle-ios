@@ -108,8 +108,9 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
   /// What the composer asks for. Fixed per workflow.
   var takesPhoto: Bool { task != .textToImage }
   var takesMask: Bool { task == .repaint }
-  /// Whether the composer can add LoRAs (the MOSS engine stacks them; Anima can't yet).
-  var takesLoRAs: Bool { model == .moss }
+  /// LoRAs are added per run; both engines stack them.
+  var takesLoRAs: Bool { true }
+  var loraFamily: LoRAFamily { model == .anima ? .anima : .moss }
 
   /// "MOSS (text to image)" as ("MOSS", "text to image"); a name without a task stays whole.
   var nameParts: (title: String, task: String?) {
@@ -153,7 +154,9 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
   /// Model files the workflow needs that are not in the models folder.
   var missingFiles: [String] {
     switch model {
-    case .anima: return AnimaPipeline.missingFiles()
+    case .anima:
+      return AnimaPipeline.missingFiles()
+        + settings.loras.map(\.file).filter { !FileManager.default.fileExists(atPath: AnimaPipeline.path($0).path) }
     case .moss:
       var required = [MOSSPipeline.ditStore, MOSSPipeline.textStore, MOSSPipeline.vaeStore] + settings.loras.map(\.file)
       if takesPhoto { required.append(MOSSPipeline.encoderStore) }
@@ -238,12 +241,18 @@ final class WorkflowLibrary {
   /// LoRAs that are part of a workflow (speed, AnyPaint, edit…): never offered to add.
   var specialLoRAs: Set<String> { Set(all.flatMap { $0.settings.loras.map(\.file) }) }
 
-  /// LoRA files in loras/ that aren't part of any workflow: the ones a user can add.
-  func normalLoRAs() -> [String] {
-    let folder = ModelFiles.directory.appendingPathComponent("loras", isDirectory: true)
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+  /// LoRA files that aren't part of any workflow (synced in loras/ or imported), for one
+  /// model: the ones a user can add.
+  func normalLoRAs(for family: LoRAFamily) -> [String] {
+    func list(_ folder: URL, _ prefix: String) -> [String] {
+      ((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [])
+        .filter { $0.hasSuffix(".ckpt") }.map { "\(prefix)/\($0)" }
+    }
     let special = specialLoRAs
-    return names.filter { $0.hasSuffix(".ckpt") }.map { "loras/\($0)" }.filter { !special.contains($0) }.sorted()
+    return (list(ModelFiles.directory.appendingPathComponent("loras", isDirectory: true), "loras")
+      + list(LoRAImport.folder, "imported-loras"))
+      .filter { !special.contains($0) && LoRAFamily.of(file: $0) == family }
+      .sorted { ComposerDock.loraName($0) < ComposerDock.loraName($1) }
   }
 
   /// Copies a picked file into the imported folder.

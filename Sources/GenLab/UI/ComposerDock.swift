@@ -172,6 +172,7 @@ struct ComposerDock: View {
   /// "loras/moss_film_grain_lora_f16.ckpt" → "film grain".
   static func loraName(_ file: String) -> String {
     var name = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+    for suffix in [".moss", ".anima"] where name.hasSuffix(suffix) { name = String(name.dropLast(suffix.count)) }
     for cut in ["moss_image_", "moss_", "_lora_f16", "_lora", "_f16"] { name = name.replacingOccurrences(of: cut, with: "") }
     return name.replacingOccurrences(of: "_", with: " ")
   }
@@ -286,11 +287,16 @@ struct MaskPreview: View {
 struct LoRASheet: View {
   @Bindable var studio: Studio
   @Environment(Appearance.self) private var appearance
+  @State private var importing = false
+  @State private var converting = false
+  @State private var message: String?
+  @State private var refresh = 0
 
   var body: some View {
     if let wf = studio.workflow {
       let chosen = studio.settings.choices(for: wf).loras ?? []
-      let normal = studio.workflows.normalLoRAs()
+      let _ = refresh
+      let normal = studio.workflows.normalLoRAs(for: wf.loraFamily)
       VStack(spacing: 6) {
         sheetHeader(symbol: "square.stack.3d.up", label: wf.name, value: "LoRAs · \(chosen.count) on")
         ScrollView {
@@ -308,17 +314,30 @@ struct LoRASheet: View {
                 }
               }
             }
-            section("add") {
-              if !wf.takesLoRAs {
-                note("\(wf.modelName) can’t load LoRAs yet.")
-              } else if normal.isEmpty {
-                note("No LoRA files yet. Put converted LoRAs (.ckpt) in loras/ in your share folder and sync.")
+            section("add · \(wf.modelName) LoRAs") {
+              if normal.isEmpty {
+                note("No \(wf.modelName) LoRAs yet. Import a .safetensors LoRA below.")
               } else {
                 ForEach(Array(normal.enumerated()), id: \.element) { i, file in
                   row(wf, file, chosen.first { $0.file == file }, last: i == normal.count - 1)
                 }
               }
             }
+            HStack(spacing: 8) {
+              Button { importing = true } label: {
+                ChipLabel(symbol: converting ? "hourglass" : "square.and.arrow.down", title: converting ? "Converting…" : "Import LoRA file…")
+              }
+              .buttonStyle(.plain)
+              .disabled(converting)
+              Spacer()
+            }
+            .padding(.top, 4)
+            if let message {
+              Text(message).font(.geistMono(11)).foregroundStyle(message.hasPrefix("Could") ? Palette.danger : Palette.muted)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
+            }
+            Text("Kohya, PEFT and ComfyUI LoRAs for MOSS-Image or Anima. Each is converted once on import (a few seconds); the original stays where you picked it from.")
+              .font(.geist(12)).foregroundStyle(Palette.dim).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 6)
           }
           .padding(.bottom, 20)
         }
@@ -326,6 +345,30 @@ struct LoRASheet: View {
       }
       .padding(8)
       .presentationDetents([.medium, .large])
+      .fileImporter(isPresented: $importing, allowedContentTypes: [.data, .item]) { result in
+        guard case .success(let url) = result else { return }
+        convert(url, for: wf)
+      }
+    }
+  }
+
+  private func convert(_ url: URL, for wf: WorkflowFile) {
+    converting = true
+    message = nil
+    Task.detached(priority: .userInitiated) {
+      let outcome = Result { try LoRAImport.importFile(url) }
+      await MainActor.run {
+        converting = false
+        switch outcome {
+        case .success(let r):
+          message = "Imported \(ComposerDock.loraName(r.file)): \(r.family == .anima ? "Anima" : "MOSS"), \(r.modules) projections, rank \(r.rank)"
+            + (r.skipped > 0 ? ", \(r.skipped) other layers skipped" : "")
+          if r.family == wf.loraFamily { update(wf) { if !$0.contains(where: { $0.file == r.file }) { $0.append(LoRA(file: r.file)) } } }
+        case .failure(let error):
+          message = "Could not import \(url.lastPathComponent): \(error)"
+        }
+        refresh += 1
+      }
     }
   }
 
@@ -336,7 +379,19 @@ struct LoRASheet: View {
           get: { lora != nil },
           set: { on in update(wf) { list in if on { list.append(LoRA(file: file)) } else { list.removeAll { $0.file == file } } } })
       ) {
-        Text(ComposerDock.loraName(file)).font(.geist(14, .semibold)).foregroundStyle(lora == nil ? Palette.muted : Palette.fg)
+        HStack(spacing: 6) {
+          Text(ComposerDock.loraName(file)).font(.geist(14, .semibold)).foregroundStyle(lora == nil ? Palette.muted : Palette.fg)
+          if file.hasPrefix("imported-loras/") {
+            Button {
+              update(wf) { $0.removeAll { $0.file == file } }
+              try? FileManager.default.removeItem(at: ModelFiles.directory.appendingPathComponent(file))
+              refresh += 1
+            } label: {
+              Image(systemName: "trash").font(.system(size: 12)).foregroundStyle(Palette.dim).padding(6).contentShape(.rect)
+            }
+            .buttonStyle(.plain)
+          }
+        }
       }
       .toggleStyle(AccentToggleStyle(accent: appearance.accent))
       if let lora {

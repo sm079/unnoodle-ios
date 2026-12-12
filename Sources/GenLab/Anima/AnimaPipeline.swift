@@ -151,9 +151,10 @@ enum AnimaPipeline {
 
   /// Samples a latent [16, h, w] (normalized).
   static func sample(
-    context: Tensor<Float16>, height h: Int, width w: Int, settings: SamplerSettings,
+    context: Tensor<Float16>, height h: Int, width w: Int, settings: SamplerSettings, loras: [LoRA] = [],
     log: (String) -> Void
   ) throws -> [Float] {
+    let loraRank = loras.isEmpty ? nil : try Self.loraRank(loras)
     EngineSettings.useStream(EngineSettings.ditStream)
     let tokens = (h / 2) * (w / 2)
     let schedule = settings.sigmas
@@ -162,12 +163,13 @@ enum AnimaPipeline {
     try withStore(ditStore, external: true) { graph, store in
       let contextVariable = graph.variable(context.toGPU(0))
       let rotary = graph.variable(animaDiTRotary(height: h / 2, width: w / 2).toGPU(0))
-      let model = AnimaDiT(tokens: tokens)
+      let model = AnimaDiT(tokens: tokens, loraRank: loraRank)
       model.compile(inputs: [
         graph.variable(patchify(x, height: h, width: w).toGPU(0)),
         graph.variable(animaTimeSinusoid(schedule[0]).toGPU(0)), contextVariable, rotary,
       ].map { $0 as DynamicGraph_Any })
-      try store.read("anima_dit", model: model, strict: true, codec: streamed)
+      try store.read("anima_dit", model: model, strict: loraRank == nil, codec: streamed)
+      if !loras.isEmpty { MOSSPipeline.loadLoRAs(model, graph: graph, loras: loras, graphName: "anima_dit") }
       RunProgress.current?.stage("sampling")
       for step in 0..<steps {
         try RunProgress.current?.checkCancelled()
@@ -187,6 +189,21 @@ enum AnimaPipeline {
       }
     }
     return x
+  }
+
+  /// The side-path rank for these LoRA stores stacked: each file's rank (from its first
+  /// projection; imported LoRAs have one rank throughout) added up.
+  static func loraRank(_ loras: [LoRA]) throws -> Int {
+    var total = 0
+    for lora in loras {
+      var rank: Int?
+      DynamicGraph().openStore(path(lora.file).path, flags: .readOnly) { store in
+        rank = store.read("__anima_dit__[t-blocks.0.self_attn.q_proj.lora_down-0-0]", kind: .CPU)?.shape[0]
+      }
+      guard let rank else { throw PipelineError("\(lora.file) is not an Anima LoRA") }
+      total += rank
+    }
+    return total
   }
 
   /// Image [3, 8h, 8w] in about [-1, 1] from a raw latent [16, h, w].

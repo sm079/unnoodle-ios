@@ -111,8 +111,8 @@ enum Workflows {
       }
       return try finish(image, start: start, log: log)
     case .anima:
-      guard w.loras.isEmpty else { throw PipelineError("Anima does not take LoRAs yet") }
       let missing = AnimaPipeline.missingFiles()
+        + w.loras.map(\.file).filter { !FileManager.default.fileExists(atPath: AnimaPipeline.path($0).path) }
       guard missing.isEmpty else {
         throw PipelineError("model files not in the models folder yet: \(missing.joined(separator: ", "))")
       }
@@ -125,7 +125,7 @@ enum Workflows {
       let context = try autoreleasepool { try AnimaPipeline.adapt(hidden, t5: t5) }
       log("text: \(qwen.count) Qwen + \(t5.count) T5 tokens, " + String(format: "%.1f s", Date().timeIntervalSince(t)))
       let latent = try timed("sampling", log) {
-        try AnimaPipeline.sample(context: context, height: h, width: wl, settings: w.sampler, log: log)
+        try AnimaPipeline.sample(context: context, height: h, width: wl, settings: w.sampler, loras: w.loras, log: log)
       }
       let image = try timed("decode", log) {
         let plane = h * wl
