@@ -1,29 +1,38 @@
 import PhotosUI
 import SwiftUI
 
-/// The composer docked at the bottom: photo (for edits), prompt, chips, mode and the button.
+/// The composer docked at the bottom. What it asks for comes from the selected workflow:
+/// a photo (and mask) slot for photo workflows, the prompt, shape or size, seed. The
+/// workflow chip opens the workflows page; the button queues, or asks for the models
+/// folder when the workflow's model is missing.
 struct ComposerDock: View {
   @Bindable var studio: Studio
+  var showWorkflows: () -> Void
+  var linkFolder: () -> Void
   @Environment(Appearance.self) private var appearance
   @State private var photoItem: PhotosPickerItem?
   @State private var sheet: DockSheet?
   @State private var showingMask = false
+  @State private var pendingPhoto: UIImage?
   @FocusState private var focused: Bool
 
   enum DockSheet: String, Identifiable {
-    case model, shape, seed, advanced
+    case shape, seed
     var id: String { rawValue }
   }
 
   var body: some View {
     VStack(spacing: 6) {
-      if studio.mode != .create { photoRow }
+      if let workflow = studio.workflow {
+        if !studio.missingFiles.isEmpty { missingNote(workflow) }
+        if workflow.takesPhoto { photoRow(workflow) }
+      }
       composer
       HStack(spacing: 6) {
-        SegmentBar(
-          items: Mode.allCases.map { .init(value: $0, title: $0.title, symbol: $0.symbol) },
-          selection: $studio.mode, height: 54)
+        Button(action: showWorkflows) { WorkflowChip(workflow: studio.workflow, missing: !studio.missingFiles.isEmpty) }
+          .buttonStyle(.plain)
           .frame(width: 176)
+          .padding(.bottom, 4)  // level with the button's face, above its raised edge
         actionButton
       }
       .frame(height: 62)
@@ -33,10 +42,8 @@ struct ComposerDock: View {
     .sheet(item: $sheet) { sheet in
       Group {
         switch sheet {
-        case .model: ModelSheet(studio: studio)
         case .shape: ShapeSheet(studio: studio)
         case .seed: SeedSheet(studio: studio)
-        case .advanced: AdvancedView(store: studio.settings, kind: studio.kind)
         }
       }
       .presentationBackground(Palette.shell)
@@ -49,28 +56,58 @@ struct ComposerDock: View {
         MaskEditor(photo: photo, mask: $studio.mask).environment(appearance)
       }
     }
+    .confirmationDialog(
+      "Use this photo for…", isPresented: Binding(get: { pendingPhoto != nil }, set: { if !$0 { pendingPhoto = nil } }),
+      titleVisibility: .visible
+    ) {
+      ForEach(studio.photoWorkflows) { wf in
+        Button(wf.name + (wf.missingFiles.isEmpty ? "" : " (model missing)")) {
+          studio.select(wf)
+          studio.setPhoto(pendingPhoto)
+          pendingPhoto = nil
+        }
+      }
+      Button("Cancel", role: .cancel) { pendingPhoto = nil }
+    }
   }
 
-  // MARK: Photo
+  // MARK: Missing model
 
-  @ViewBuilder private var photoRow: some View {
+  private func missingNote(_ workflow: WorkflowFile) -> some View {
+    HStack(spacing: 10) {
+      IconTile(symbol: "cpu", small: true)
+      VStack(alignment: .leading, spacing: 2) {
+        Text("\(workflow.modelName) isn’t in your models folder").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg)
+        Text(studio.missingFiles.joined(separator: " · ")).font(.geistMono(10.5)).foregroundStyle(Palette.muted)
+          .lineLimit(2)
+      }
+      Spacer(minLength: 0)
+    }
+    .padding(10)
+    .background(Palette.danger.opacity(0.08), in: .rounded(Radius.panel))
+    .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.danger.opacity(0.3)))
+  }
+
+  // MARK: Photo slot
+
+  @ViewBuilder private func photoRow(_ workflow: WorkflowFile) -> some View {
     if let photo = studio.photo {
       HStack(spacing: 6) {
         Button {
-          if studio.mode == .paint { showingMask = true }
+          if workflow.takesMask { showingMask = true }
         } label: {
           HStack(spacing: 10) {
             Image(uiImage: photo).resizable().scaledToFill()
-              .frame(width: 38, height: 38)
-              .overlay { if studio.mode == .paint { MaskPreview(mask: studio.mask, accent: appearance.accent) } }
+              .frame(width: 46, height: 46)
+              .overlay { if workflow.takesMask { MaskPreview(mask: studio.mask, accent: appearance.accent) } }
               .clipShape(.rounded(Radius.inner))
             LabelValue(
-              label: "Photo · \(Int(photo.size.width))×\(Int(photo.size.height))",
-              value: studio.mode == .paint ? (studio.mask.isEmpty ? "Mark the area ›" : "Marked area ›") : "Whole image")
+              label: "\(workflow.takesMask ? "photo + mask" : "photo") · \(Int(photo.size.width))×\(Int(photo.size.height))",
+              value: workflow.takesMask ? (studio.mask.isEmpty ? "Tap to paint the area ›" : "Mask ›") : "Photo")
             Spacer(minLength: 0)
           }
           .padding(6)
-          .panel(outline: studio.mode == .paint ? appearance.accent.line : Palette.line)
+          .panel(outline: workflow.takesMask && !studio.mask.isEmpty ? appearance.accent.line : Palette.line)
         }
         .buttonStyle(.plain)
         Button { studio.setPhoto(nil) } label: { SquareIcon(symbol: "xmark") }
@@ -79,7 +116,7 @@ struct ComposerDock: View {
     } else {
       HStack(spacing: 6) {
         PhotosPicker(selection: $photoItem, matching: .images) {
-          HeaderPill(symbol: "photo.badge.plus", label: "\(studio.mode.title) a photo", value: "Choose photo…")
+          HeaderPill(symbol: "photo.badge.plus", label: workflow.takesMask ? "photo + mask" : "photo", value: "Choose photo…")
         }
         .buttonStyle(.plain)
         ForEach(EditExample.all) { example in
@@ -126,80 +163,112 @@ struct ComposerDock: View {
   }
 
   private var placeholder: String {
-    switch studio.mode {
-    case .create: "Describe the image"
-    case .edit: "Describe the change"
-    case .paint: "Describe the whole finished image"
+    guard let wf = studio.workflow else { return "Choose a workflow" }
+    switch wf.task {
+    case .textToImage: return "Describe the image"
+    case .edit: return "Describe the change"
+    case .repaint: return "Describe the whole finished image"
     }
   }
 
   @ViewBuilder private var chips: some View {
-    let s = studio.settings[studio.kind]
-    switch studio.mode {
-    case .create:
-      PhotosPicker(selection: $photoItem, matching: .images) { ChipLabel(symbol: "plus") }
+    if let wf = studio.workflow {
+      let s = studio.runSettings
+      let c = studio.settings.choices(for: wf)
+      if !wf.takesPhoto {
+        PhotosPicker(selection: $photoItem, matching: .images) { ChipLabel(symbol: "plus") }
+          .buttonStyle(.plain)
+        Button { sheet = .shape } label: {
+          ChipLabel(title: ShapeSheet.ratioName(s.width, s.height), detail: ShapeSheet.resolutionName(s.width, s.height))
+        }
         .buttonStyle(.plain)
-      Button { sheet = .model } label: {
-        ChipLabel(symbol: "square.stack.3d.up", title: studio.model.rawValue)
+      } else {
+        if wf.takesMask, studio.photo != nil {
+          Button { showingMask = true } label: { ChipLabel(symbol: "paintbrush.pointed", title: "Mask", on: !studio.mask.isEmpty) }
+            .buttonStyle(.plain)
+        }
+        Button { sheet = .shape } label: { ChipLabel(title: "\(s.size)") }
+          .buttonStyle(.plain)
       }
-      .buttonStyle(.plain)
-      Button { sheet = .shape } label: {
-        ChipLabel(title: ShapeSheet.ratioName(s.width, s.height), detail: ShapeSheet.resolutionName(s.width, s.height))
-      }
-      .buttonStyle(.plain)
-    case .edit:
-      Button { sheet = .shape } label: { ChipLabel(symbol: "rectangle", title: "\(s.size)") }
-        .buttonStyle(.plain)
-    case .paint:
-      Button { if studio.photo != nil { showingMask = true } } label: {
-        ChipLabel(symbol: "paintbrush.pointed", title: "Mask", on: !studio.mask.isEmpty)
-      }
-      .buttonStyle(.plain)
-      Button { sheet = .shape } label: { ChipLabel(symbol: "rectangle", title: "\(s.size)") }
+      Button { sheet = .seed } label: { ChipLabel(symbol: c.randomSeed ? "dice" : "lock.fill", on: !c.randomSeed) }
         .buttonStyle(.plain)
     }
-    Button { sheet = .seed } label: {
-      ChipLabel(symbol: s.randomSeed ? "dice" : "lock.fill", on: !s.randomSeed)
-    }
-    .buttonStyle(.plain)
-    Button { sheet = .advanced } label: { ChipLabel(symbol: "slider.horizontal.3") }
-      .buttonStyle(.plain)
   }
 
   // MARK: Button
 
-  private var actionButton: some View {
-    Button {
-      focused = false
-      UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-      studio.enqueue()
-    } label: {
-      VStack(spacing: 5) {
-        Text("QUEUE").font(.geist(16, .heavy)).tracking(1.3)
-        Text(subtitle).font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+  @ViewBuilder private var actionButton: some View {
+    if let wf = studio.workflow, !studio.missingFiles.isEmpty {
+      Button(action: linkFolder) {
+        VStack(spacing: 5) {
+          Text("CHOOSE FOLDER").font(.geist(15, .heavy)).tracking(1.1)
+          Text("to find \(wf.modelName)").font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+        }
       }
+      .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+    } else {
+      Button {
+        focused = false
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        studio.enqueue()
+      } label: {
+        VStack(spacing: 5) {
+          Text("QUEUE").font(.geist(16, .heavy)).tracking(1.3)
+          Text(subtitle).font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+        }
+      }
+      .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+      .disabled(studio.blocker != nil)
+      .opacity(studio.blocker != nil ? 0.55 : 1)
     }
-    .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
-    .disabled(studio.blocker != nil)
-    .opacity(studio.blocker != nil ? 0.55 : 1)
   }
 
   private var subtitle: String {
     if let blocker = studio.blocker { return blocker }
-    let name = studio.mode == .create ? studio.model.rawValue : studio.mode.title
+    let name = studio.workflow?.model == .anima ? "Anima" : "MOSS"
     let ahead = studio.queue.count + (studio.running ? 1 : 0)
-    let time = "~\(Int(studio.estimate.rounded())) s"
-    return ahead > 0 ? "\(name) · after \(ahead)" : "\(name) · \(time)"
+    return ahead > 0 ? "\(name) · after \(ahead)" : "\(name) · ~\(Int(studio.estimate.rounded())) s"
   }
 
   private func load(_ item: PhotosPickerItem?) {
     guard let item else { return }
     Task {
       if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-        studio.setPhoto(image)
+        if studio.workflow?.takesPhoto == true {
+          studio.setPhoto(image)
+        } else {
+          pendingPhoto = image  // asks which workflow should take it
+        }
       }
       photoItem = nil
     }
+  }
+}
+
+/// The selected workflow in the dock: its icon, main tag and name.
+struct WorkflowChip: View {
+  let workflow: WorkflowFile?
+  var missing = false
+
+  var body: some View {
+    HStack(spacing: 9) {
+      if let workflow { WorkflowIcon(workflow: workflow, size: 32) } else { IconTile(symbol: "questionmark", small: true) }
+      VStack(alignment: .leading, spacing: 3) {
+        if missing {
+          TagPill(text: "model missing", color: Palette.danger, small: true)
+        } else if let tag = workflow?.mainTag {
+          TagPill(text: tag, color: workflow?.color(forTag: tag), small: true)
+        }
+        Text(workflow?.name ?? "Choose a workflow").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
+      }
+      Spacer(minLength: 0)
+      Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.muted)
+    }
+    .padding(.leading, 6)
+    .padding(.trailing, 10)
+    .frame(maxHeight: .infinity)
+    .panel(outline: missing ? Palette.danger.opacity(0.45) : Palette.line)
+    .contentShape(.rounded(Radius.panel))
   }
 }
 
@@ -223,118 +292,64 @@ struct SeedSheet: View {
   @Environment(Appearance.self) private var appearance
 
   var body: some View {
-    let kind = studio.kind
-    let s = studio.settings[kind]
-    VStack(spacing: 6) {
-      sheetHeader(symbol: "dice", label: "Seed", value: s.randomSeed ? "New each run" : "Fixed")
-      VStack(spacing: 0) {
-        Toggle(isOn: Binding(get: { s.randomSeed }, set: { studio.settings[kind].randomSeed = $0 })) {
-          Text("new seed each run").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
-        }
-        .toggleStyle(AccentToggleStyle(accent: appearance.accent))
-        .frame(minHeight: 50)
-        Rectangle().fill(Palette.line).frame(height: 1)
-        HStack {
-          Text("seed").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
-          Spacer()
-          TextField(
-            "seed",
-            value: Binding(
-              get: { s.sampler.seed },
-              set: {
-                studio.settings[kind].sampler.seed = $0
-                studio.settings[kind].randomSeed = false
-              }),
-            format: IntegerFormatStyle<UInt64>().grouping(.never)
-          )
-          .keyboardType(.numberPad)
-          .multilineTextAlignment(.trailing)
-          .font(.geistMono(17, .semibold))
-          .foregroundStyle(s.randomSeed ? Palette.dim : Palette.fg)
-        }
-        .frame(minHeight: 50)
-      }
-      .padding(.horizontal, 14)
-      .panel()
-      HStack(spacing: 6) {
-        Button {
-          studio.settings[kind].sampler.seed = .random(in: 0..<1_000_000)
-          studio.settings[kind].randomSeed = false
-        } label: { ChipLabel(symbol: "dice", title: "Roll") }
-        if let last = studio.lastSeed {
-          Button {
-            studio.settings[kind].sampler.seed = last
-            studio.settings[kind].randomSeed = false
-          } label: { ChipLabel(symbol: "arrow.uturn.backward", title: "Last run", detail: "\(last)") }
-        }
-        Spacer()
-      }
-      .buttonStyle(.plain)
-      .padding(.top, 4)
-      Spacer(minLength: 0)
-    }
-    .padding(8)
-    .presentationDetents([.height(280)])
-  }
-}
-
-// MARK: - Model sheet
-
-struct ModelSheet: View {
-  @Bindable var studio: Studio
-  @Environment(Appearance.self) private var appearance
-  @Environment(\.dismiss) private var dismiss
-
-  var body: some View {
-    VStack(spacing: 6) {
-      sheetHeader(symbol: "square.stack.3d.up", label: "Choose", value: "Model")
-      option(
-        .moss, name: "MOSS-Image", text: "Photos, scenes and lettering. Edits and paints.",
-        tags: [("~46 s", "@768"), ("4", "steps"), ("", "edit · paint")], missing: MOSSPipeline.missingFiles(),
-        colors: [Color(hex: 0xBFE3FF), Color(hex: 0x4F86C6), Color(hex: 0x1B2C4F)])
-      option(
-        .anima, name: "Anima Turbo", text: "Anime and illustration. Add “safe” to prompts.",
-        tags: [("~43 s", "@1024"), ("8", "steps")], missing: AnimaPipeline.missingFiles(),
-        colors: [Color(hex: 0xF8D6F5), Color(hex: 0xB464B8), Color(hex: 0x2F1636)])
-      Spacer(minLength: 0)
-    }
-    .padding(8)
-    .presentationDetents([.height(330)])
-  }
-
-  private func option(
-    _ model: ImageModel, name: String, text: String, tags: [(String, String)], missing: [String], colors: [Color]
-  ) -> some View {
-    let on = studio.model == model
-    return Button {
-      studio.model = model
-      dismiss()
-    } label: {
-      HStack(spacing: 12) {
-        RadialGradient(colors: colors, center: UnitPoint(x: 0.6, y: 0.35), startRadius: 2, endRadius: 50)
-          .frame(width: 58, height: 58)
-          .clipShape(.rounded(11))
-        VStack(alignment: .leading, spacing: 4) {
-          Text(name).font(.geist(15.5, .bold)).foregroundStyle(Palette.fg)
-          Text(missing.isEmpty ? text : "Missing files: \(missing.count)").font(.geist(12.5))
-            .foregroundStyle(missing.isEmpty ? Palette.muted : Palette.danger)
-            .multilineTextAlignment(.leading)
-          HStack(spacing: 5) {
-            ForEach(tags.indices, id: \.self) { i in Tag(text: tags[i].1, strong: tags[i].0.isEmpty ? nil : tags[i].0) }
+    if let wf = studio.workflow {
+      let c = studio.settings.choices(for: wf)
+      VStack(spacing: 6) {
+        sheetHeader(symbol: "dice", label: "Seed", value: c.randomSeed ? "New each run" : "Fixed")
+        VStack(spacing: 0) {
+          Toggle(isOn: Binding(get: { c.randomSeed }, set: { update { $0.randomSeed = $1 }($0) })) {
+            Text("new seed each run").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
           }
+          .toggleStyle(AccentToggleStyle(accent: appearance.accent))
+          .frame(minHeight: 50)
+          Rectangle().fill(Palette.line).frame(height: 1)
+          HStack {
+            Text("seed").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
+            Spacer()
+            TextField(
+              "seed", value: Binding(get: { c.seed }, set: { fixed($0) }),
+              format: IntegerFormatStyle<UInt64>().grouping(.never)
+            )
+            .keyboardType(.numberPad)
+            .multilineTextAlignment(.trailing)
+            .font(.geistMono(17, .semibold))
+            .foregroundStyle(c.randomSeed ? Palette.dim : Palette.fg)
+          }
+          .frame(minHeight: 50)
         }
+        .padding(.horizontal, 14)
+        .panel()
+        HStack(spacing: 6) {
+          Button { fixed(.random(in: 0..<1_000_000)) } label: { ChipLabel(symbol: "dice", title: "Roll") }
+          if let last = studio.lastSeed {
+            Button { fixed(last) } label: { ChipLabel(symbol: "arrow.uturn.backward", title: "Last run", detail: "\(last)") }
+          }
+          Spacer()
+        }
+        .buttonStyle(.plain)
+        .padding(.top, 4)
         Spacer(minLength: 0)
-        if on {
-          Image(systemName: "checkmark").font(.system(size: 12, weight: .black))
-            .foregroundStyle(appearance.accent.ink)
-            .frame(width: 24, height: 24)
-            .background(appearance.accent.gradient, in: .circle)
-        }
       }
-      .padding(10)
-      .panel(outline: on ? appearance.accent.line : Palette.line)
+      .padding(8)
+      .presentationDetents([.height(280)])
     }
-    .buttonStyle(.plain)
+  }
+
+  private func update(_ change: @escaping (inout RunChoices, Bool) -> Void) -> (Bool) -> Void {
+    { value in
+      guard let wf = studio.workflow else { return }
+      var c = studio.settings.choices(for: wf)
+      change(&c, value)
+      studio.settings.setChoices(c, for: wf)
+    }
+  }
+
+  private func fixed(_ seed: UInt64) {
+    guard let wf = studio.workflow else { return }
+    var c = studio.settings.choices(for: wf)
+    c.seed = seed
+    c.randomSeed = false
+    studio.settings.setChoices(c, for: wf)
   }
 }
 
@@ -381,14 +396,13 @@ struct ShapeSheet: View {
     return "\(Int(side.rounded()))"
   }
 
-  private var kind: WorkflowKind { studio.kind }
-  private var isCreate: Bool { studio.mode == .create }
+  private var isPhoto: Bool { studio.workflow?.takesPhoto == true }
 
   var body: some View {
-    let s = studio.settings[kind]
+    let s = studio.runSettings
     VStack(spacing: 6) {
-      sheetHeader(symbol: "rectangle", label: "Output", value: isCreate ? "Shape" : "Size")
-      if isCreate {
+      sheetHeader(symbol: "rectangle", label: "Output", value: isPhoto ? "Size" : "Shape")
+      if !isPhoto {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
           ForEach(Self.ratios.indices, id: \.self) { i in ratioTile(Self.ratios[i], settings: s) }
         }
@@ -398,7 +412,7 @@ struct ShapeSheet: View {
       SegmentBar(
         items: Self.resolutions.map { .init(value: $0, title: "\($0)") },
         selection: Binding(
-          get: { isCreate ? Int(Self.resolutionName(s.width, s.height)) ?? 0 : s.size },
+          get: { isPhoto ? s.size : Int(Self.resolutionName(s.width, s.height)) ?? 0 },
           set: { setResolution($0) }),
         height: 34)
       VStack(spacing: 0) {
@@ -408,11 +422,17 @@ struct ShapeSheet: View {
       }
       .padding(.horizontal, 14)
       .panel()
-      Text("Custom sizes are in ⚙ Advanced.").font(.geist(12)).foregroundStyle(Palette.dim).padding(.top, 2)
       Spacer(minLength: 0)
     }
     .padding(8)
-    .presentationDetents([.height(isCreate ? 470 : 290)])
+    .presentationDetents([.height(isPhoto ? 270 : 450)])
+  }
+
+  private func change(_ edit: (inout RunChoices) -> Void) {
+    guard let wf = studio.workflow else { return }
+    var c = studio.settings.choices(for: wf)
+    edit(&c)
+    studio.settings.setChoices(c, for: wf)
   }
 
   private func ratioTile(_ r: (w: Int, h: Int), settings s: RunSettings) -> some View {
@@ -421,8 +441,10 @@ struct ShapeSheet: View {
     return Button {
       let side = Int(Self.resolutionName(s.width, s.height)) ?? 768
       let (w, h) = Self.size(ratio: r, resolution: side)
-      studio.settings[kind].width = w
-      studio.settings[kind].height = h
+      change {
+        $0.width = w
+        $0.height = h
+      }
     } label: {
       VStack(spacing: 8) {
         RoundedRectangle(cornerRadius: 4, style: .continuous)
@@ -435,7 +457,7 @@ struct ShapeSheet: View {
       .background {
         if on {
           RoundedRectangle(cornerRadius: Radius.inner, style: .continuous).fill(appearance.accent.gradient)
-            .shadow(color: appearance.accent.glow, radius: 12, y: 6)
+            .shadow(color: appearance.accent.glow, radius: 8, y: 4)
         }
       }
       .contentShape(.rect)
@@ -444,19 +466,21 @@ struct ShapeSheet: View {
   }
 
   private func setResolution(_ value: Int) {
-    if isCreate {
-      let s = studio.settings[kind]
+    let s = studio.runSettings
+    if isPhoto {
+      change { $0.size = value }
+    } else {
       let ratio = Self.ratios.first { Self.ratioName(s.width, s.height) == "\($0.w):\($0.h)" } ?? (1, 1)
       let (w, h) = Self.size(ratio: ratio, resolution: value)
-      studio.settings[kind].width = w
-      studio.settings[kind].height = h
-    } else {
-      studio.settings[kind].size = value
+      change {
+        $0.width = w
+        $0.height = h
+      }
     }
   }
 
   private func pixels(_ s: RunSettings) -> String {
-    if isCreate { return "\(s.width) × \(s.height)" }
+    if !isPhoto { return "\(s.width) × \(s.height)" }
     guard let photo = studio.photo else { return "about \(s.size) × \(s.size)" }
     let d = ImageOps.dimensions(width: Int(photo.size.width), height: Int(photo.size.height), area: Double(s.size * s.size))
     return "\(d.width) × \(d.height)"

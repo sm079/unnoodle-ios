@@ -70,8 +70,8 @@ struct SettingsView: View {
           }
 
           section("externaldrive", "Models", modelsSummary) {
-            row("MOSS-Image") { status(studio.missingMOSS) }
-            row("Anima Turbo") { status(studio.missingAnima) }
+            row("MOSS-Image") { status(MOSSPipeline.missingFiles()) }
+            row("Anima Turbo") { status(AnimaPipeline.missingFiles()) }
             row("share folder") {
               Text(ModelSync.hasFolder ? "linked" : "not linked").font(.geist(14, .semibold))
                 .foregroundStyle(ModelSync.hasFolder ? Palette.fg : Palette.danger)
@@ -154,7 +154,7 @@ struct SettingsView: View {
   }
 
   private var modelsSummary: String {
-    let ready = [studio.missingMOSS, studio.missingAnima].filter(\.isEmpty).count
+    let ready = [MOSSPipeline.missingFiles(), AnimaPipeline.missingFiles()].filter(\.isEmpty).count
     return "\(ready) of 2 ready"
   }
 

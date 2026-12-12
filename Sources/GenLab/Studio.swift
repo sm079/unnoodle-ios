@@ -2,61 +2,6 @@ import Foundation
 import Observation
 import UIKit
 
-/// What the composer runs.
-enum Mode: String, CaseIterable, Identifiable {
-  /// Text to image.
-  case create
-  /// Instruction edit of a whole photo.
-  case edit
-  /// Regenerate a marked area of a photo.
-  case paint
-  var id: String { rawValue }
-
-  var title: String {
-    switch self {
-    case .create: "Create"
-    case .edit: "Edit"
-    case .paint: "Paint"
-    }
-  }
-  var symbol: String {
-    switch self {
-    case .create: "sparkles"
-    case .edit: "wand.and.stars"
-    case .paint: "paintbrush.pointed"
-    }
-  }
-  var action: String {
-    switch self {
-    case .create: "GENERATE"
-    case .edit: "EDIT"
-    case .paint: "PAINT"
-    }
-  }
-}
-
-/// Which results the library shows.
-enum LibraryFilter: String, CaseIterable, Identifiable {
-  case all, moss, anima, edits
-  var id: String { rawValue }
-  var title: String {
-    switch self {
-    case .all: "All"
-    case .moss: "MOSS"
-    case .anima: "Anima"
-    case .edits: "Edits and paints"
-    }
-  }
-  func includes(_ record: HistoryRecord) -> Bool {
-    switch self {
-    case .all: true
-    case .moss: record.kind == .moss
-    case .anima: record.kind == .anima
-    case .edits: record.kind == .edit || record.kind == .repaint
-    }
-  }
-}
-
 /// A painted mask, in coordinates normalized to the photo (origin top left). A built-in
 /// example starts as a rectangle; strokes add to it or erase from it.
 struct PaintMask: Equatable {
@@ -126,15 +71,15 @@ struct PaintMask: Equatable {
 /// A queued run: everything it needs, captured when it was queued.
 struct Job: Identifiable {
   let id = UUID()
-  let mode: Mode
-  let kind: WorkflowKind
-  let model: ImageModel
+  let workflow: WorkflowFile
   let prompt: String
   let settings: RunSettings
   let photo: UIImage?
   let region: RegionMask?
   let estimate: Double
   let aspect: CGFloat
+  let tags: [String]
+  var kind: WorkflowKind { workflow.kind }
 }
 
 /// The run in flight, as the library's live card shows it.
@@ -153,67 +98,92 @@ struct LiveRun {
   var cancelling = false
 }
 
-/// The home screen's state: the composer, the run in flight and the library.
+/// The home screen's state: the selected workflow and its inputs, the queue, the library
+/// and the search over it.
 @MainActor
 @Observable
 final class Studio {
   let history = History()
   let settings = SettingsStore()
+  let workflows = WorkflowLibrary()
+  let tags = TagStore()
 
-  var prompt = EditExample.all.first?.regionPrompt
-    ?? "A glossy blue ceramic teapot on a wooden table beside a window, soft morning light."
-  var mode = Mode.create
-  var model = ImageModel.moss
+  // MARK: Composer
+
+  var selectedID: String? {
+    didSet { UserDefaults.standard.set(selectedID, forKey: "selectedWorkflow") }
+  }
+  var prompt = "A glossy blue ceramic teapot on a wooden table beside a window, soft morning light."
   var photo: UIImage?
   var mask = PaintMask()
-  var filter = LibraryFilter.all
+
+  // MARK: Search
+
+  /// The active filter: all tokens must match.
+  var tokens: [TagToken] = []
+  var searchText = ""
+
+  // MARK: Runs
 
   private(set) var run: LiveRun?
   private var progress: RunProgress?
+  /// Jobs waiting to run, in order.
+  private(set) var queue: [Job] = []
   /// The last run's failure, shown in the library until the next run.
   var failure: String?
   private(set) var lastLog: URL?
-  /// Model sync and missing-file messages.
+  /// Model sync messages.
   var notice: String?
   private var syncing = false
-  /// Required model files not on the phone, per model.
-  private(set) var missingMOSS = MOSSPipeline.missingFiles()
-  private(set) var missingAnima = AnimaPipeline.missingFiles()
+  /// Bumped after a sync, so model checks are redone.
+  private(set) var modelsVersion = 0
 
-  var kind: WorkflowKind {
-    switch mode {
-    case .create: model == .moss ? .moss : .anima
-    case .edit: .edit
-    case .paint: .repaint
-    }
+  init() {
+    selectedID = UserDefaults.standard.string(forKey: "selectedWorkflow")
+    if workflow == nil { selectedID = workflows.all.first { $0.id == "quick-render" }?.id ?? workflows.all.first?.id }
   }
 
+  var workflow: WorkflowFile? { workflows.workflow(selectedID) }
   var running: Bool { run != nil }
 
-  /// Pixels the current settings produce, for the estimate.
+  /// Model files the selected workflow needs and the phone lacks.
+  var missingFiles: [String] {
+    _ = modelsVersion
+    return workflow?.missingFiles ?? []
+  }
+
+  /// The selected workflow's settings with the composer's choices (shape or size, seed).
+  var runSettings: RunSettings {
+    guard let workflow else { return RunSettings.defaults(for: .moss) }
+    return settings.choices(for: workflow).apply(to: workflow.settings)
+  }
+
+  /// Pixels the current choices produce, for the estimate.
   var outputPixels: Int {
-    let s = settings[kind]
-    switch mode {
-    case .create: return s.width * s.height
-    case .edit, .paint:
-      guard let photo, photo.size.width > 0 else { return s.size * s.size }
-      let d = ImageOps.dimensions(
-        width: Int(photo.size.width), height: Int(photo.size.height), area: Double(s.size * s.size))
-      return d.width * d.height
-    }
+    let s = runSettings
+    guard let workflow, workflow.takesPhoto else { return s.width * s.height }
+    guard let photo, photo.size.width > 0 else { return s.size * s.size }
+    let d = ImageOps.dimensions(width: Int(photo.size.width), height: Int(photo.size.height), area: Double(s.size * s.size))
+    return d.width * d.height
   }
 
   var estimate: Double {
-    history.estimate(kind: kind, pixels: outputPixels, steps: settings[kind].sampler.steps)
+    history.estimate(kind: workflow?.kind ?? .moss, pixels: outputPixels, steps: runSettings.sampler.steps)
   }
 
-  /// Why the button can't run now, or nil.
+  /// Why the button can't queue now, or nil.
   var blocker: String? {
-    if kind == .anima ? !missingAnima.isEmpty : !missingMOSS.isEmpty { return "model files missing" }
+    guard let workflow else { return "no workflow" }
+    if !missingFiles.isEmpty { return "model missing" }
     if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "write a prompt" }
-    if mode != .create, photo == nil { return "add a photo" }
-    if mode == .paint, mask.isEmpty { return "mark an area" }
+    if workflow.takesPhoto, photo == nil { return "add a photo" }
+    if workflow.takesMask, mask.isEmpty { return "mark an area" }
     return nil
+  }
+
+  func select(_ wf: WorkflowFile) {
+    selectedID = wf.id
+    if !wf.takesMask { mask = PaintMask() }
   }
 
   // MARK: Photos
@@ -221,13 +191,15 @@ final class Studio {
   func setPhoto(_ image: UIImage?, mask: PaintMask = PaintMask()) {
     photo = image.map(Self.upright)
     self.mask = mask
-    if photo != nil, mode == .create { mode = .edit }
   }
 
   func useExample(_ example: EditExample) {
-    setPhoto(example.image, mask: PaintMask(rect: example.region))
-    prompt = mode == .paint ? example.regionPrompt : example.instruction
+    setPhoto(example.image, mask: workflow?.takesMask == true ? PaintMask(rect: example.region) : PaintMask())
+    prompt = workflow?.takesMask == true ? example.regionPrompt : example.instruction
   }
+
+  /// Workflows that take a photo, for when one is attached to a text-only workflow.
+  var photoWorkflows: [WorkflowFile] { workflows.all.filter(\.takesPhoto) }
 
   /// Redraws a photo with its orientation applied, at scale 1.
   static func upright(_ image: UIImage) -> UIImage {
@@ -238,32 +210,51 @@ final class Studio {
     }
   }
 
-  // MARK: Queue
+  // MARK: Library
 
-  /// Adds a job with a snapshot of the composer (prompt, settings, photo, mask); jobs run
-  /// one after another.
-  func enqueue() {
-    guard blocker == nil else { return }
-    failure = nil
-    var runSettings = settings[kind]
-    if runSettings.randomSeed {
-      runSettings.sampler.seed = .random(in: 0..<1_000_000)
-      settings[kind] = runSettings
-    }
-    let photo = mode == .create ? nil : photo
-    let aspect: CGFloat =
-      mode == .create
-      ? CGFloat(runSettings.width) / CGFloat(max(runSettings.height, 1))
-      : (photo.map { $0.size.width / max($0.size.height, 1) } ?? 1)
-    queue.append(
-      Job(
-        mode: mode, kind: kind, model: model, prompt: prompt, settings: runSettings, photo: photo,
-        region: mode == .paint ? mask.region(aspect: aspect) : nil, estimate: estimate, aspect: aspect))
-    startNext()
+  /// The library under the active filter.
+  var filtered: [HistoryRecord] { history.records.filter { $0.matches(all: tokens) } }
+
+  var suggestions: [(token: TagToken, count: Int)] {
+    Search.suggestions(searchText, records: filtered, excluding: tokens)
   }
 
-  /// Jobs waiting to run, in order.
-  private(set) var queue: [Job] = []
+  func addToken(_ token: TagToken) {
+    if !tokens.contains(token) { tokens.append(token) }
+    searchText = ""
+  }
+
+  func removeToken(_ token: TagToken) { tokens.removeAll { $0 == token } }
+
+  func saveView() {
+    guard !tokens.isEmpty else { return }
+    tags.save(view: SavedView(name: tokens.map(\.display).joined(separator: " · "), tokens: tokens))
+  }
+
+  // MARK: Queue
+
+  /// Adds a job with a snapshot of the composer; jobs run one after another.
+  func enqueue() {
+    guard let workflow, blocker == nil else { return }
+    failure = nil
+    var choices = settings.choices(for: workflow)
+    if choices.randomSeed {
+      choices.seed = .random(in: 0..<1_000_000)
+      settings.setChoices(choices, for: workflow)
+    }
+    let runSettings = choices.apply(to: workflow.settings)
+    let photo = workflow.takesPhoto ? photo : nil
+    let aspect: CGFloat =
+      workflow.takesPhoto
+      ? (photo.map { $0.size.width / max($0.size.height, 1) } ?? 1)
+      : CGFloat(runSettings.width) / CGFloat(max(runSettings.height, 1))
+    queue.append(
+      Job(
+        workflow: workflow, prompt: prompt, settings: runSettings, photo: photo,
+        region: workflow.takesMask ? mask.region(aspect: aspect) : nil, estimate: estimate, aspect: aspect,
+        tags: tags.currentProject.map { ["project:\($0)"] } ?? []))
+    startNext()
+  }
 
   /// Removes a waiting job, or stops the running one after its current step.
   func cancel(_ id: UUID) {
@@ -297,7 +288,7 @@ final class Studio {
       var outcome: Result<ImageResult, Error>
       RunProgress.current = progress
       engine.apply()
-      log("workflow: \(job.kind.title)")
+      log("workflow: \(job.workflow.name) (\(job.workflow.id) v\(job.workflow.version ?? 1)), \(job.kind.title)")
       do {
         let result: ImageResult
         if let source, let region = job.region {
@@ -308,7 +299,7 @@ final class Studio {
             Workflows.InstructionEdit(image: source, prompt: job.prompt, region: nil, settings: job.settings), log: log)
         } else {
           result = try Workflows.run(
-            Workflows.TextToImage(model: job.model, prompt: job.prompt, settings: job.settings), log: log)
+            Workflows.TextToImage(model: job.workflow.model, prompt: job.prompt, settings: job.settings), log: log)
         }
         outcome = .success(result)
       } catch {
@@ -332,7 +323,8 @@ final class Studio {
       history.add(
         HistoryRecord(
           file: result.file.lastPathComponent, date: Date(), prompt: job.prompt, kind: job.kind,
-          width: result.image.width, height: result.image.height, seconds: result.seconds, settings: job.settings))
+          width: result.image.width, height: result.image.height, seconds: result.seconds, settings: job.settings,
+          workflowID: job.workflow.id, workflowName: job.workflow.name, tags: job.tags.isEmpty ? nil : job.tags))
     case .failure(let error):
       if !(error is RunCancelled) { failure = "\(error)" }
     }
@@ -341,74 +333,69 @@ final class Studio {
 
   // MARK: Seed
 
-  /// The seed the last run of this workflow used.
+  /// The seed the last run of the selected workflow used.
   var lastSeed: UInt64? {
-    history.records.first { $0.kind == kind }?.settings?.sampler.seed
+    history.records.first { $0.workflowID == selectedID }?.settings?.sampler.seed
   }
 
   // MARK: Result actions
 
-  /// Fills the composer with a result's prompt and settings.
+  /// Puts a result's workflow, prompt and seed back in the composer.
   func reuse(_ record: HistoryRecord) {
     prompt = record.prompt
-    guard let kind = record.kind else { return }
-    switch kind {
-    case .moss, .anima:
-      mode = .create
-      model = record.model
-    case .edit: mode = .edit
-    case .repaint: mode = .paint
-    }
-    if var s = record.settings {
-      s.randomSeed = false
-      settings[kind] = s
+    if let wf = workflows.workflow(record.workflowID) { select(wf) }
+    if let workflow, let s = record.settings {
+      var c = settings.choices(for: workflow)
+      c.seed = s.sampler.seed
+      c.randomSeed = false
+      if workflow.takesPhoto { c.size = s.size } else {
+        c.width = s.width
+        c.height = s.height
+      }
+      settings.setChoices(c, for: workflow)
     }
   }
 
-  /// Opens a result as the photo to edit.
-  func edit(_ record: HistoryRecord) {
+  /// Opens a result as the photo for a photo workflow.
+  func edit(_ record: HistoryRecord, with wf: WorkflowFile? = nil) {
     guard let image = UIImage(contentsOfFile: record.url.path) else { return }
-    if mode == .create { mode = .edit }
+    if let wf { select(wf) } else if workflow?.takesPhoto != true, let first = photoWorkflows.first { select(first) }
     setPhoto(image)
   }
 
-  /// Runs a result's settings again with a new seed.
+  /// Runs a result's workflow and prompt again with a new seed.
   func variation(_ record: HistoryRecord) {
     reuse(record)
-    if let kind = record.kind { settings[kind].randomSeed = true }
-    if record.kind == .edit || record.kind == .repaint { return }
+    if let workflow {
+      var c = settings.choices(for: workflow)
+      c.randomSeed = true
+      settings.setChoices(c, for: workflow)
+    }
+    if workflow?.takesPhoto == true { return }
     enqueue()
   }
 
-  // MARK: Models
+  // MARK: Models and workflows
 
-  /// Copies new model files from the linked share folder, then reports what is missing.
+  /// Copies new model and workflow files from the linked share folder, then rechecks.
   func syncModels() {
     guard !syncing, !running else { return }
     syncing = true
     Task.detached(priority: .utility) {
       if ModelSync.hasFolder {
-        await MainActor.run { self.notice = "Checking the share folder for model files…" }
+        await MainActor.run { self.notice = "Checking the share folder…" }
         ModelSync.run { line in
           if line.hasPrefix("copied") || line.hasPrefix("FAILED") {
             Task { @MainActor in self.notice = line }
           }
         }
       }
-      let missing = MOSSPipeline.missingFiles()
-      let missingAnima = AnimaPipeline.missingFiles()
       await MainActor.run {
         self.syncing = false
-        self.missingMOSS = missing
-        self.missingAnima = missingAnima
-        if !missing.isEmpty {
-          self.notice =
-            ModelSync.hasFolder
-            ? "Missing: \(missing.joined(separator: ", ")). Tap to sync again."
-            : "No models yet. Tap to link the share folder."
-        } else {
-          self.notice = nil
-        }
+        self.workflows.load()
+        self.modelsVersion += 1
+        self.notice = ModelSync.hasFolder ? nil : "No models folder linked yet. Tap to choose it."
+        if self.workflow == nil { self.selectedID = self.workflows.all.first?.id }
       }
     }
   }

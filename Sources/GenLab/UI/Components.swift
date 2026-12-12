@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 // MARK: - Surfaces
 
@@ -329,4 +330,87 @@ struct ProgressRing: View {
     .rotationEffect(.degrees(-90))
     .animation(.spring(response: 0.6, dampingFraction: 0.8), value: fraction)
   }
+}
+
+// MARK: - Tags
+
+extension Color {
+  /// Linear blend towards `other` (iOS 17 has no Color.mix).
+  func mixed(with other: Color, by t: Double) -> Color {
+    var (r1, g1, b1, a1): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    var (r2, g2, b2, a2): (CGFloat, CGFloat, CGFloat, CGFloat) = (0, 0, 0, 0)
+    UIColor(self).getRed(&r1, green: &g1, blue: &b1, alpha: &a1)
+    UIColor(other).getRed(&r2, green: &g2, blue: &b2, alpha: &a2)
+    let t = CGFloat(t)
+    return Color(
+      .sRGB, red: Double(r1 + (r2 - r1) * t), green: Double(g1 + (g2 - g1) * t), blue: Double(b1 + (b2 - b1) * t),
+      opacity: Double(a1 + (a2 - a1) * t))
+  }
+
+  /// "#RRGGBB"; nil for anything else.
+  init?(hexString: String?) {
+    guard var h = hexString?.trimmingCharacters(in: .whitespaces) else { return nil }
+    if h.hasPrefix("#") { h.removeFirst() }
+    guard h.count == 6, let v = UInt32(h, radix: 16) else { return nil }
+    self.init(hex: v)
+  }
+}
+
+/// The one tag pill, used everywhere: an optional kind label, the value, then a count or a
+/// remove button. Tinted by the tag's colour, else neutral.
+struct TagPill: View {
+  let text: String
+  var label: String?
+  var color: Color?
+  var count: Int?
+  var removable = false
+  var small = false
+
+  var body: some View {
+    HStack(spacing: 5) {
+      if let label { Text(label).font(.geistMono(small ? 9 : 10)).opacity(0.62) }
+      Text(text).font(.geist(small ? 10.5 : 12, .semibold)).lineLimit(1)
+      if let count { Text("\(count)").font(.geistMono(small ? 9 : 10)).opacity(0.55) }
+      if removable {
+        Image(systemName: "xmark").font(.system(size: 7.5, weight: .heavy))
+          .frame(width: 16, height: 16)
+          .background(.white.opacity(0.1), in: .circle)
+          .padding(.trailing, -4)
+      }
+    }
+    .foregroundStyle(color.map { $0.mixed(with: .white, by: 0.25) } ?? Palette.fg)
+    .padding(.horizontal, small ? 7 : 10)
+    .frame(height: small ? 18 : 28)
+    .background(color.map { $0.opacity(0.2) } ?? Palette.chip, in: .capsule)
+    .fixedSize()
+  }
+}
+
+/// A tile with a workflow's icon in its colour.
+struct WorkflowIcon: View {
+  let workflow: WorkflowFile
+  var size: CGFloat = 38
+  var body: some View {
+    let tint = Color(hexString: workflow.color)
+    Image(systemName: workflow.symbol)
+      .font(.system(size: size * 0.42, weight: .semibold))
+      .foregroundStyle(tint.map { $0.mixed(with: .white, by: 0.3) } ?? Palette.fg)
+      .frame(width: size, height: size)
+      .background {
+        RoundedRectangle(cornerRadius: size * 0.39, style: .continuous)
+          .fill(tint.map { $0.mixed(with: Color(hex: 0x17171A), by: 0.7) } ?? Palette.chip)
+          .overlay(
+            RadialGradient(colors: [.white.opacity(0.2), .clear], center: UnitPoint(x: 0.25, y: 0.08), startRadius: 0, endRadius: size * 0.7)
+          )
+          .clipShape(.rounded(size * 0.39))
+      }
+      .overlay(
+        RoundedRectangle(cornerRadius: size * 0.39, style: .continuous)
+          .strokeBorder(LinearGradient(colors: [.white.opacity(0.14), .white.opacity(0.03)], startPoint: .top, endPoint: .bottom))
+      )
+  }
+}
+
+extension WorkflowFile {
+  func color(forTag tag: String) -> Color? { Color(hexString: tagColors?[tag]) }
 }

@@ -8,8 +8,9 @@ struct ResultView: View {
   @Environment(\.dismiss) private var dismiss
   @State private var current: UUID?
   @State private var confirmingDelete = false
+  @State private var addingTag = false
 
-  private var records: [HistoryRecord] { studio.history.records.filter(studio.filter.includes) }
+  private var records: [HistoryRecord] { studio.filtered }
   private var record: HistoryRecord? { records.first { $0.id == current } ?? records.first }
 
   var body: some View {
@@ -35,6 +36,15 @@ struct ResultView: View {
     .background(Palette.screen.ignoresSafeArea())
     .preferredColorScheme(.dark)
     .onAppear { if current == nil { current = start.id } }
+    .sheet(isPresented: $addingTag) {
+      if let record {
+        TagEditor(studio: studio, record: record)
+          .presentationBackground(Palette.shell)
+          .presentationCornerRadius(30)
+          .preferredColorScheme(.dark)
+          .environment(appearance)
+      }
+    }
     .confirmationDialog("Delete this image?", isPresented: $confirmingDelete, titleVisibility: .visible) {
       Button("Delete", role: .destructive) { delete() }
     }
@@ -45,15 +55,7 @@ struct ResultView: View {
     return record.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
   }
 
-  private var title: String {
-    switch record?.kind {
-    case .moss: "MOSS-Image"
-    case .anima: "Anima Turbo"
-    case .edit: "Instruction edit"
-    case .repaint: "Regional paint"
-    case nil: "Image"
-    }
-  }
+  private var title: String { record?.workflowTag ?? "Image" }
 
   private func dock(_ record: HistoryRecord) -> some View {
     VStack(spacing: 6) {
@@ -67,6 +69,7 @@ struct ResultView: View {
           .panel()
           .textSelection(.enabled)
       }
+      tags(record)
       HStack(spacing: 6) {
         stat("rectangle", "Size", "\(record.width)×\(record.height)")
         stat("dice", "Seed", record.settings.map { "\($0.sampler.seed)" } ?? "–")
@@ -106,6 +109,33 @@ struct ResultView: View {
       .frame(height: 62)
     }
     .shell()
+  }
+
+  /// Automatic tags (read-only), then the user's (removable), then +.
+  private func tags(_ record: HistoryRecord) -> some View {
+    ScrollView(.horizontal, showsIndicators: false) {
+      HStack(spacing: 5) {
+        ForEach(record.automaticTokens.filter { $0.kind != .size }) { t in
+          TagPill(text: t.display, label: t.label, color: Color(hexString: studio.tags.color(for: t)))
+        }
+        Rectangle().fill(Palette.line2).frame(width: 1, height: 18).padding(.horizontal, 2)
+        ForEach(record.userTokens) { t in
+          Button {
+            var r = record
+            let key = t.kind == .project ? "project:\(t.value)" : t.value
+            r.tags = (r.tags ?? []).filter { $0 != key }
+            studio.history.update(r)
+          } label: {
+            TagPill(text: t.display, label: t.label, color: Color(hexString: studio.tags.color(for: t)), removable: true)
+          }
+          .buttonStyle(.plain)
+        }
+        Button { addingTag = true } label: { TagPill(text: "+ tag") }.buttonStyle(.plain)
+      }
+      .padding(.horizontal, 6)
+    }
+    .padding(.vertical, 8)
+    .panel()
   }
 
   private func stat(_ symbol: String, _ label: String, _ value: String) -> some View {
@@ -154,5 +184,94 @@ private struct FullImage: View {
       let url = record.url
       image = await Task.detached(priority: .userInitiated) { Thumbnails.shared.image(url, maxPixels: 2048) }.value
     }
+  }
+}
+
+/// Adds a tag or project to a result, with an optional colour.
+struct TagEditor: View {
+  @Bindable var studio: Studio
+  let record: HistoryRecord
+  @Environment(\.dismiss) private var dismiss
+  @Environment(Appearance.self) private var appearance
+  @State private var name = ""
+  @State private var project = false
+  @State private var color: String?
+  @FocusState private var focused: Bool
+
+  private var existing: [String] {
+    let all = studio.history.records.flatMap(\.userTags)
+    let mine = Set(record.userTags)
+    return Array(Set(all)).filter { !mine.contains($0) }.sorted()
+  }
+
+  var body: some View {
+    VStack(spacing: 6) {
+      sheetHeader(symbol: "tag", label: "Add to this image", value: project ? "Project" : "Tag")
+      HStack(spacing: 6) {
+        TextField(project ? "project name" : "tag", text: $name)
+          .font(.geist(16))
+          .textInputAutocapitalization(.never)
+          .focused($focused)
+          .padding(.horizontal, 14)
+          .frame(height: 46)
+          .panel()
+        SegmentBar(items: [.init(value: false, title: "Tag"), .init(value: true, title: "Project")], selection: $project, height: 40)
+          .frame(width: 150)
+      }
+      HStack(spacing: 8) {
+        Text("colour").font(.geistMono(12)).foregroundStyle(Palette.muted)
+        ForEach([String?.none] + TagStore.palette.map(Optional.some), id: \.self) { hex in
+          Button { color = hex } label: {
+            Circle()
+              .fill(Color(hexString: hex) ?? Palette.chipHi)
+              .frame(width: 22, height: 22)
+              .overlay(Circle().strokeBorder(color == hex ? Palette.fg : .clear, lineWidth: 2).padding(-3))
+          }
+          .buttonStyle(.plain)
+        }
+        Spacer()
+      }
+      .padding(.horizontal, 6)
+      .padding(.vertical, 8)
+      if !existing.isEmpty {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) {
+            ForEach(existing, id: \.self) { tag in
+              let isProject = tag.hasPrefix("project:")
+              let value = isProject ? String(tag.dropFirst(8)) : tag
+              Button { add(tag) } label: {
+                TagPill(text: value, label: isProject ? "project" : nil, color: Color(hexString: studio.tags.color(for: TagToken(kind: isProject ? .project : .tag, value: value))))
+              }
+              .buttonStyle(.plain)
+            }
+          }
+        }
+      }
+      Button {
+        let n = name.trimmingCharacters(in: .whitespaces)
+        guard !n.isEmpty else { return }
+        let key = project ? "project:\(n)" : n
+        if let color { studio.tags.setColor(color, for: key) }
+        add(key)
+      } label: {
+        Text("ADD").font(.geist(15, .heavy)).tracking(1.2)
+      }
+      .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+      .frame(height: 54)
+      .disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+      Spacer(minLength: 0)
+    }
+    .padding(8)
+    .presentationDetents([.height(330)])
+    .onAppear { focused = true }
+  }
+
+  private func add(_ key: String) {
+    var r = record
+    var tags = r.tags ?? []
+    if !tags.contains(key) { tags.append(key) }
+    r.tags = tags
+    studio.history.update(r)
+    dismiss()
   }
 }

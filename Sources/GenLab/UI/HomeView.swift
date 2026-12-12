@@ -1,38 +1,59 @@
 import PhotosUI
 import SwiftUI
 
-/// The home screen: the library, newest first, under a composer docked at the bottom.
+/// The home screen: the gallery as the page (with the name as a large title that scrolls
+/// away), search and settings floating at the top, the composer docked at the bottom.
 struct HomeView: View {
   @State private var studio = Studio()
   @Environment(Appearance.self) private var appearance
   @State private var showingSettings = false
+  @State private var showingWorkflows = false
   @State private var linkingFolder = false
   @State private var opened: HistoryRecord?
+  @State private var searchOpen = false
+  @State private var newProject = false
+  @State private var projectName = ""
+  @FocusState private var searchFocused: Bool
+
+  private var filtering: Bool { searchOpen || !studio.tokens.isEmpty }
+
   var body: some View {
     NavigationStack {
-      // The library is the base layer; it ends where the composer starts.
       VStack(spacing: 0) {
-        TopBar(studio: studio, showSettings: { showingSettings = true })
-          .padding(.horizontal, 8)
-          .padding(.bottom, 6)
+        if filtering { searchArea.padding(.horizontal, 8).padding(.bottom, 4) }
         ScrollView {
-          LibraryView(studio: studio, open: { opened = $0 }, linkFolder: { linkingFolder = true })
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+          VStack(alignment: .leading, spacing: 10) {
+            if !filtering { header }
+            LibraryView(studio: studio, open: { opened = $0 }, linkFolder: { linkingFolder = true })
+          }
+          .padding(.horizontal, 8)
+          .padding(.top, 4)
+          .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
-        // The dock floats 22 pt from the bottom edge, just above the home indicator.
-        ComposerDock(studio: studio)
-          .padding(.horizontal, 8)
-          .padding(.top, 6)
-          .padding(.bottom, 22)
+        // Fade out above the composer instead of ending on a hard line.
+        .mask {
+          VStack(spacing: 0) {
+            Color.black
+            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 30)
+          }
+        }
+        .overlay(alignment: .topTrailing) {
+          if !filtering { floatingButtons.padding(.trailing, 12).padding(.top, 6) }
+        }
+        if !searchFocused {
+          // The dock floats 22 pt from the bottom edge, just above the home indicator.
+          ComposerDock(studio: studio, showWorkflows: { showingWorkflows = true }, linkFolder: { linkingFolder = true })
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+            .padding(.bottom, 22)
+        }
       }
       .ignoresSafeArea(.container, edges: .bottom)
       .background(Palette.screen.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(isPresented: $showingSettings) {
-        SettingsView(studio: studio)
-      }
+      .navigationDestination(isPresented: $showingSettings) { SettingsView(studio: studio) }
+      .navigationDestination(isPresented: $showingWorkflows) { WorkflowsView(studio: studio) }
       .fileImporter(isPresented: $linkingFolder, allowedContentTypes: [.folder]) { result in
         if case .success(let folder) = result {
           do {
@@ -46,45 +67,136 @@ struct HomeView: View {
       .fullScreenCover(item: $opened) { record in
         ResultView(studio: studio, start: record)
       }
+      .alert("New project", isPresented: $newProject) {
+        TextField("Name", text: $projectName)
+        Button("Create") {
+          let name = projectName.trimmingCharacters(in: .whitespaces)
+          if !name.isEmpty { studio.tags.currentProject = name }
+          projectName = ""
+        }
+        Button("Cancel", role: .cancel) { projectName = "" }
+      } message: {
+        Text("New results will be tagged with it.")
+      }
       .onAppear(perform: studio.syncModels)
     }
     .tint(appearance.accent.solid)
     .preferredColorScheme(.dark)
   }
+
+  // MARK: Title
+
+  /// The mark and name as a large title, the count and project, then the saved views.
+  private var header: some View {
+    VStack(alignment: .leading, spacing: 12) {
+      HStack(spacing: 12) {
+        NoodleMark(size: 48)
+        VStack(alignment: .leading, spacing: 4) {
+          Text("unnoodle").font(.geist(30, .bold)).tracking(-1.2).foregroundStyle(Palette.fg)
+          Menu {
+            let projects = Array(Set(studio.history.records.flatMap(\.projects))).sorted()
+            Picker("Project for new results", selection: Binding(get: { studio.tags.currentProject }, set: { studio.tags.currentProject = $0 })) {
+              Text("No project").tag(String?.none)
+              ForEach(projects, id: \.self) { Text($0).tag(Optional($0)) }
+            }
+            Button("New project…", systemImage: "plus") { newProject = true }
+          } label: {
+            HStack(spacing: 4) {
+              Text("\(studio.history.records.count) items")
+              if let p = studio.tags.currentProject { Text("· project: \(p)") }
+              Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold))
+            }
+            .font(.geistMono(11.5))
+            .foregroundStyle(Palette.muted)
+          }
+        }
+        Spacer()
+      }
+      .padding(.top, 2)
+      .padding(.trailing, 100)  // room for the floating buttons
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) {
+          TagPill(text: "All", color: nil, count: studio.history.records.count)
+          ForEach(studio.tags.views) { view in
+            Button { studio.tokens = view.tokens } label: {
+              TagPill(text: view.name, label: "view", color: view.tokens.first.flatMap(tokenColor), count: studio.history.records.filter { $0.matches(all: view.tokens) }.count)
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+              Button("Delete view", systemImage: "trash", role: .destructive) { studio.tags.delete(view: view) }
+            }
+          }
+        }
+      }
+      .padding(.horizontal, 2)
+    }
+    .padding(.horizontal, 6)
+    .padding(.bottom, 4)
+  }
+
+  private var floatingButtons: some View {
+    HStack(spacing: 6) {
+      Button {
+        searchOpen = true
+        searchFocused = true
+      } label: { GlassIcon(symbol: "magnifyingglass") }
+      Button { showingSettings = true } label: { GlassIcon(symbol: "gearshape") }
+    }
+    .buttonStyle(.plain)
+  }
+
+  // MARK: Search
+
+  private var searchArea: some View {
+    VStack(spacing: 6) {
+      HStack(spacing: 6) {
+        SearchField(
+          tokens: studio.tokens, text: $studio.searchText, placeholder: "Search prompts and tags", color: tokenColor,
+          remove: studio.removeToken, focus: $searchFocused)
+        if searchFocused {
+          Button("Done") {
+            searchFocused = false
+            if studio.tokens.isEmpty, studio.searchText.isEmpty { searchOpen = false }
+          }
+          .font(.geist(15, .semibold))
+          .foregroundStyle(appearance.accent.solid)
+        } else {
+          if !studio.tokens.isEmpty, !studio.tags.views.contains(where: { $0.tokens == studio.tokens }) {
+            Button(action: studio.saveView) { GlassIcon(symbol: "bookmark") }.buttonStyle(.plain)
+          }
+          Button {
+            studio.tokens = []
+            studio.searchText = ""
+            searchOpen = false
+          } label: { GlassIcon(symbol: "xmark") }
+          .buttonStyle(.plain)
+        }
+      }
+      if searchFocused || !studio.searchText.isEmpty {
+        SuggestionRow(items: studio.suggestions, color: tokenColor) { studio.addToken($0) }
+      }
+    }
+    .onSubmit {
+      let text = studio.searchText.trimmingCharacters(in: .whitespaces)
+      if !text.isEmpty { studio.addToken(TagToken(kind: .prompt, value: text.lowercased())) }
+    }
+  }
+
+  private func tokenColor(_ t: TagToken) -> Color? { Color(hexString: studio.tags.color(for: t)) }
 }
 
-// MARK: - Top bar
-
-private struct TopBar: View {
-  @Bindable var studio: Studio
-  var showSettings: () -> Void
-  @Environment(Appearance.self) private var appearance
-
+/// A round icon on glass, floating over the gallery.
+private struct GlassIcon: View {
+  let symbol: String
   var body: some View {
-    HStack(spacing: 6) {
-      HStack(spacing: 10) {
-        NoodleMark()
-        VStack(alignment: .leading, spacing: 1) {
-          Text("unnoodle").font(.geist(17, .semibold)).foregroundStyle(Palette.fg)
-          Text(studio.filter == .all ? "gallery" : "gallery · \(studio.filter.title.lowercased())")
-            .font(.geistMono(10.5)).foregroundStyle(Palette.muted)
-        }
-        Spacer(minLength: 0)
-      }
-      .padding(6)
-      .panel()
-      Menu {
-        Picker("Show", selection: $studio.filter) {
-          ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
-        }
-      } label: {
-        SquareIcon(
-          symbol: "line.3.horizontal.decrease",
-          tint: studio.filter == .all ? Palette.fg : appearance.accent.solid)
-      }
-      Button(action: showSettings) { SquareIcon(symbol: "gearshape") }
-        .buttonStyle(.plain)
-    }
+    Image(systemName: symbol)
+      .font(.system(size: 16, weight: .semibold))
+      .foregroundStyle(Palette.fg)
+      .frame(width: 44, height: 44)
+      .background(.ultraThinMaterial, in: .rounded(15))
+      .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.line2))
+      .environment(\.colorScheme, .dark)
+      .contentShape(.rounded(15))
   }
 }
 
@@ -96,10 +208,9 @@ private struct LibraryView: View {
   var linkFolder: () -> Void
 
   private var days: [(date: Date, records: [HistoryRecord])] {
-    let records = studio.history.records.filter(studio.filter.includes)
     let calendar = Calendar.current
     var groups: [(Date, [HistoryRecord])] = []
-    for record in records {
+    for record in studio.filtered {
       let day = calendar.startOfDay(for: record.date)
       if let last = groups.last, last.0 == day {
         groups[groups.count - 1].1.append(record)
@@ -131,7 +242,11 @@ private struct LibraryView: View {
       }
       let days = days
       if days.isEmpty, studio.run == nil {
-        EmptyLibrary()
+        if studio.tokens.isEmpty {
+          EmptyLibrary()
+        } else {
+          Text("Nothing matches.").font(.geist(14)).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
+        }
       }
       ForEach(days, id: \.date) { day in
         DaySection(date: day.date, records: day.records, open: open)
@@ -213,7 +328,7 @@ private struct Thumb: View {
       .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
       .overlay(alignment: .bottomLeading) {
         HStack(spacing: 4) {
-          OverlayTag(text: record.kindLabel, strong: true)
+          OverlayTag(text: record.modelTag, color: Color(hexString: record.kind == .anima ? "#FF6FAE" : "#3DDC97"))
           if let seconds = record.seconds { OverlayTag(text: "\(Int(seconds.rounded())) s") }
         }
         .padding(7)
@@ -230,13 +345,14 @@ private struct OverlayTag: View {
   let text: String
   var strong = false
   var symbol: String?
+  var color: Color?
   @Environment(Appearance.self) private var appearance
   var body: some View {
     HStack(spacing: 4) {
       if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
       Text(text).font(.geistMono(10, .semibold))
     }
-    .foregroundStyle(strong ? appearance.accent.solid : .white)
+    .foregroundStyle(color ?? (strong ? appearance.accent.solid : .white))
     .padding(.horizontal, 6)
     .padding(.vertical, 4)
     .background(.ultraThinMaterial.opacity(0.9), in: .rounded(Radius.tag))
@@ -391,7 +507,7 @@ private struct QueuedCard: View {
       .frame(width: 38, height: 38)
       .clipShape(.rounded(Radius.inner))
       VStack(alignment: .leading, spacing: 2) {
-        Text("queued · \(job.mode == .create ? job.model.rawValue : job.mode.title) · ~\(Int(job.estimate.rounded())) s")
+        Text("queued · \(job.workflow.name) · ~\(Int(job.estimate.rounded())) s")
           .font(.geistMono(10.5)).foregroundStyle(Palette.muted)
         Text(job.prompt).font(.geist(14, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
       }
