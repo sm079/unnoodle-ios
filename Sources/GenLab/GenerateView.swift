@@ -32,13 +32,6 @@ struct EditExample: Identifiable {
   }
 }
 
-/// Text-to-image models the Generate screen offers.
-enum ImageModel: String, CaseIterable, Identifiable {
-  case moss = "MOSS"
-  case anima = "Anima"
-  var id: String { rawValue }
-}
-
 /// Main screen: prompt in, image out.
 struct GenerateView: View {
   @State private var prompt = EditExample.all.first?.regionPrompt
@@ -243,7 +236,8 @@ struct GenerateView: View {
     running = true
     status = "Starting…"
     UIApplication.shared.isIdleTimerDisabled = true
-    let request = MOSSPipeline.Request(prompt: prompt, size: size)
+    let prompt = prompt
+    let size = size
     let model = model
     let source = editing ? photo?.cgImage : nil
     let editRegion = regional ? region : nil
@@ -258,19 +252,16 @@ struct GenerateView: View {
         Task { @MainActor in status = shown }
       }
       do {
-        let result =
-          source != nil && editRegion != nil
-          ? try MOSSPipeline.paint(
-            image: source!, region: editRegion!, prompt: request.prompt, size: request.size,
-            seed: request.seed, log: log)
-          : source != nil
-          ? try MOSSPipeline.edit(
-            image: source!, prompt: request.prompt, size: request.size, seed: request.seed,
-            region: editRegion, log: log)
-          : model == .anima
-          ? try AnimaPipeline.generate(
-            prompt: request.prompt, size: request.size, seed: request.seed, log: log)
-          : try MOSSPipeline.generate(request, log: log)
+        let result: ImageResult
+        if let source, let editRegion {
+          result = try Workflows.run(
+            Workflows.Repaint(image: source, region: editRegion, prompt: prompt, size: size), log: log)
+        } else if let source {
+          result = try Workflows.run(Workflows.InstructionEdit(image: source, prompt: prompt, size: size), log: log)
+        } else {
+          result = try Workflows.run(
+            Workflows.TextToImage(model: model, prompt: prompt, width: size, height: size), log: log)
+        }
         let uiImage = UIImage(cgImage: result.image)
         await MainActor.run {
           image = uiImage

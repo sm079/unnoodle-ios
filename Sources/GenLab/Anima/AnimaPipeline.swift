@@ -2,10 +2,13 @@ import CoreGraphics
 import Foundation
 import NNC
 
-/// Text-to-image with Anima Turbo v1.2: Qwen3-0.6B -> LLM adapter (with T5 token ids) ->
-/// DiT, sampled with Euler on the "simple" schedule (shift 3) -> Qwen-Image VAE decoder.
-/// Each stage loads its weights and releases them when done.
+/// Anima Turbo v1.2's stages: Qwen3-0.6B -> LLM adapter (with T5 token ids) -> DiT ->
+/// Qwen-Image VAE decoder. Each stage loads its weights and releases them when done.
+/// Workflows chains them.
 enum AnimaPipeline {
+  /// Anima Turbo's defaults: 8 steps on ComfyUI's "simple" schedule, shift 3.
+  static var defaultSampler: SamplerSettings { SamplerSettings(scheduler: .simple, steps: 8, shift: 3) }
+
   static let ditStore = "unet/anima_turbo_v1.2_i8x.ckpt"
   /// The LLM adapter lives in the DiT's file (graph "anima_adapter", blob "adapter_embedding").
   static var adapterStore: String { ditStore }
@@ -146,26 +149,16 @@ enum AnimaPipeline {
     return v
   }
 
-  /// The "simple" sigma schedule with shift 3, as ComfyUI: `steps` sigmas, then 0.
-  static func sigmas(steps: Int, shift: Double = 3) -> [Double] {
-    let table = (1...1_000).map { i -> Double in
-      let t = Double(i) / 1_000
-      return shift * t / (1 + (shift - 1) * t)
-    }
-    let stride = 1_000 / Double(steps)
-    return (0..<steps).map { Double(Float(table[table.count - 1 - Int(Double($0) * stride)])) } + [0]
-  }
-
-  /// Samples a latent [16, h, w] (normalized) with Euler.
+  /// Samples a latent [16, h, w] (normalized).
   static func sample(
-    context: Tensor<Float16>, height h: Int, width w: Int, steps: Int, seed: UInt64,
+    context: Tensor<Float16>, height h: Int, width w: Int, settings: SamplerSettings,
     log: (String) -> Void
   ) throws -> [Float] {
     EngineSettings.useStream(EngineSettings.ditStream)
     let tokens = (h / 2) * (w / 2)
-    var rng = SeededGaussian(seed: seed)
-    let schedule = sigmas(steps: steps)
-    var x = (0..<(16 * h * w)).map { _ in Float(rng.next()) * Float(schedule[0]) }
+    let schedule = settings.sigmas
+    let steps = schedule.count - 1
+    var x = Sampling.noise(count: 16 * h * w, seed: settings.seed, sigma: schedule[0])
     try withStore(ditStore, external: true) { graph, store in
       let contextVariable = graph.variable(context.toGPU(0))
       let rotary = graph.variable(animaDiTRotary(height: h / 2, width: w / 2).toGPU(0))
@@ -183,11 +176,7 @@ enum AnimaPipeline {
           graph.variable(animaTimeSinusoid(sigma).toGPU(0)), contextVariable, rotary
         )[0].as(of: Float16.self).rawValue.toCPU()
         let v = unpatchify(out, height: h, width: w)
-        let next = schedule[step + 1]
-        for i in 0..<x.count {
-          let denoised = x[i] - v[i] * Float(sigma)
-          x[i] = next == 0 ? denoised : x[i] + (x[i] - denoised) / Float(sigma) * Float(next - sigma)
-        }
+        Sampling.step(&x, velocity: v, from: sigma, to: schedule[step + 1], sampler: settings.sampler)
         log("step \(step + 1)/\(steps): " + String(format: "%.1f s", Date().timeIntervalSince(t0)))
       }
     }
@@ -208,43 +197,5 @@ enum AnimaPipeline {
       try store.read("anima_vae", model: decoder, strict: true, codec: [.jit])
       return decoder(inputs: input)[0].as(of: Float16.self).rawValue.toCPU()
     }
-  }
-
-  /// Full text-to-image run; saves the PNG to Documents/Images.
-  static func generate(prompt: String, size: Int = 1_024, steps: Int = 8, seed: UInt64, log: @escaping (String) -> Void)
-    throws -> MOSSPipeline.Result
-  {
-    EngineSettings.apply()
-    let start = Date()
-    let missing = missingFiles()
-    guard missing.isEmpty else {
-      throw PipelineError("model files not in the models folder yet: \(missing.joined(separator: ", "))")
-    }
-    log("model: Anima Turbo v1.2")
-    log("prompt: \(prompt)")
-    log("\(size)x\(size), \(steps) steps, seed \(seed)")
-    var t = Date()
-    let (qwen, t5) = try tokenize(prompt)
-    let hidden = try autoreleasepool { try encodeText(qwen) }
-    let context = try autoreleasepool { try adapt(hidden, t5: t5) }
-    log("text: \(qwen.count) Qwen + \(t5.count) T5 tokens, " + String(format: "%.1f s", Date().timeIntervalSince(t)))
-    t = Date()
-    let h = size / 8
-    let latent = try autoreleasepool {
-      try sample(context: context, height: h, width: h, steps: steps, seed: seed, log: log)
-    }
-    log(String(format: "sampling: %.1f s", Date().timeIntervalSince(t)))
-    t = Date()
-    let raw = latent.enumerated().map { i, v in
-      let c = i / (h * h)
-      return v * AnimaConfig.latentStd[c] + AnimaConfig.latentMean[c]
-    }
-    let pixels = try autoreleasepool { try decode(raw: raw, height: h, width: h) }
-    let image = try MOSSPipeline.rgbImage(pixels, side: size)
-    log(String(format: "decode: %.1f s", Date().timeIntervalSince(t)))
-    let file = try MOSSPipeline.save(image)
-    let seconds = Date().timeIntervalSince(start)
-    log(String(format: "total: %.1f s, footprint %d MB", seconds, DeviceInfo.footprintMB()))
-    return MOSSPipeline.Result(image: image, file: file, seconds: seconds)
   }
 }

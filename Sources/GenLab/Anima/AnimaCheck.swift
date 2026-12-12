@@ -111,7 +111,10 @@ enum AnimaCheck {
     let t = Date()
     var steps: [String] = []
     _ = try autoreleasepool {
-      try AnimaPipeline.sample(context: context, height: 128, width: 128, steps: 3, seed: 1) {
+      try AnimaPipeline.sample(
+        context: context, height: 128, width: 128,
+        settings: SamplerSettings(scheduler: .simple, steps: 3, shift: 3, seed: 1)
+      ) {
         steps.append($0.replacingOccurrences(of: "step ", with: ""))
       }
     }
