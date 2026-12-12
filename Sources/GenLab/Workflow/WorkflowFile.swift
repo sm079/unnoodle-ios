@@ -119,13 +119,6 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
     return title.isEmpty ? (name, nil) : (title, String(task))
   }
 
-  /// LoRA files in the models folder that this workflow doesn't already use.
-  var availableLoRAs: [String] {
-    let folder = ModelFiles.directory.appendingPathComponent("loras", isDirectory: true)
-    let own = Set(settings.loras.map(\.file))
-    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
-    return names.filter { $0.hasSuffix(".ckpt") }.map { "loras/\($0)" }.filter { !own.contains($0) }.sorted()
-  }
   var mainTag: String? { tags.first }
   var symbol: String { icon ?? (takesMask ? "paintbrush.pointed" : takesPhoto ? "wand.and.stars" : "sparkles") }
 
@@ -241,6 +234,17 @@ final class WorkflowLibrary {
   }
 
   func workflow(_ id: String?) -> WorkflowFile? { all.first { $0.id == id } }
+
+  /// LoRAs that are part of a workflow (speed, AnyPaint, edit…): never offered to add.
+  var specialLoRAs: Set<String> { Set(all.flatMap { $0.settings.loras.map(\.file) }) }
+
+  /// LoRA files in loras/ that aren't part of any workflow: the ones a user can add.
+  func normalLoRAs() -> [String] {
+    let folder = ModelFiles.directory.appendingPathComponent("loras", isDirectory: true)
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    let special = specialLoRAs
+    return names.filter { $0.hasSuffix(".ckpt") }.map { "loras/\($0)" }.filter { !special.contains($0) }.sorted()
+  }
 
   /// Copies a picked file into the imported folder.
   func importFile(_ url: URL) throws {

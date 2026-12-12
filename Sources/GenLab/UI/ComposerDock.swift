@@ -13,14 +13,10 @@ struct ComposerDock: View {
   @State private var photoItem: PhotosPickerItem?
   @State private var sheet: DockSheet?
   @State private var showingMask = false
-  /// The LoRA whose strength is shown under the chip row.
-  @State private var openLoRA: String?
-  /// Whether the LoRA files are listed under the chip row.
-  @State private var addingLoRA = false
   @FocusState private var focused: Bool
 
   enum DockSheet: String, Identifiable {
-    case shape, seed
+    case shape, seed, loras
     var id: String { rawValue }
   }
 
@@ -43,6 +39,7 @@ struct ComposerDock: View {
         switch sheet {
         case .shape: ShapeSheet(studio: studio)
         case .seed: SeedSheet(studio: studio)
+        case .loras: LoRASheet(studio: studio)
         }
       }
       .presentationBackground(Palette.shell)
@@ -70,14 +67,9 @@ struct ComposerDock: View {
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
       // One line of input groups that scrolls sideways, fading at the right edge.
-      ScrollViewReader { proxy in
-        ScrollView(.horizontal, showsIndicators: false) {
-          HStack(spacing: 6) { chips }
-            .padding(.trailing, 24)
-        }
-        .onChange(of: addingLoRA) { _, adding in
-          if adding { withAnimation { proxy.scrollTo("lora-end", anchor: .trailing) } }
-        }
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) { chips }
+          .padding(.trailing, 24)
       }
       .scrollClipDisabled(false)
       .mask(
@@ -151,63 +143,21 @@ struct ComposerDock: View {
     }
   }
 
-  /// [LoRA icon · name strength … · +], all on the one line: tapping a LoRA shows
-  /// − + and delete beside it; + lists the LoRA files to add after it.
+  /// [LoRA icon · name strength … · + LoRA]; any of them opens the LoRA sheet.
   private func loraGroup(_ wf: WorkflowFile, _ c: RunChoices) -> some View {
     InputGroup {
       Image(systemName: "square.stack.3d.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.fg)
         .frame(width: 30, height: 30)
       ForEach(c.loras ?? [], id: \.file) { lora in
-        Button {
-          addingLoRA = false
-          openLoRA = openLoRA == lora.file ? nil : lora.file
-        } label: {
-          GroupOption(title: Self.loraName(lora.file), detail: String(format: "%.1f", lora.strength), on: openLoRA == lora.file)
+        Button { sheet = .loras } label: {
+          GroupOption(title: Self.loraName(lora.file), detail: String(format: "%.2f", lora.strength))
         }
         .buttonStyle(.plain)
-        if openLoRA == lora.file {
-          Button { step(wf, lora.file, by: -0.1) } label: { GroupOption(symbol: "minus") }.buttonStyle(.plain)
-          Button { step(wf, lora.file, by: 0.1) } label: { GroupOption(symbol: "plus") }.buttonStyle(.plain)
-          Button {
-            updateLoRAs(wf) { $0.removeAll { $0.file == lora.file } }
-            openLoRA = nil
-          } label: { GroupOption(symbol: "trash") }
-          .buttonStyle(.plain)
-        }
       }
-      Button {
-        openLoRA = nil
-        addingLoRA.toggle()
-      } label: {
-        GroupOption(symbol: addingLoRA ? "xmark" : "plus", title: (c.loras ?? []).isEmpty && !addingLoRA ? "LoRA" : nil, dashed: !addingLoRA, on: addingLoRA)
+      Button { sheet = .loras } label: {
+        GroupOption(symbol: "plus", title: (c.loras ?? []).isEmpty ? "LoRA" : nil, dashed: true)
       }
       .buttonStyle(.plain)
-      if addingLoRA {
-        if !wf.takesLoRAs {
-          GroupOption(title: "not for \(wf.nameParts.title) yet", dashed: true)
-        } else {
-          let chosen = Set((c.loras ?? []).map(\.file))
-          let files = wf.availableLoRAs.filter { !chosen.contains($0) }
-          if files.isEmpty { GroupOption(title: "no LoRA files", dashed: true) }
-          ForEach(files, id: \.self) { file in
-            Button {
-              updateLoRAs(wf) { $0.append(LoRA(file: file)) }
-              addingLoRA = false
-              openLoRA = file
-            } label: { GroupOption(symbol: "plus", title: Self.loraName(file)) }
-            .buttonStyle(.plain)
-          }
-        }
-      }
-      Color.clear.frame(width: 0, height: 0).id("lora-end")
-    }
-  }
-
-  /// Nudges a LoRA's strength, kept within -2…2 and to one decimal.
-  private func step(_ wf: WorkflowFile, _ file: String, by delta: Float) {
-    updateLoRAs(wf) { list in
-      guard let i = list.firstIndex(where: { $0.file == file }) else { return }
-      list[i].strength = min(2, max(-2, ((list[i].strength + delta) * 10).rounded() / 10))
     }
   }
 
@@ -325,6 +275,102 @@ struct MaskPreview: View {
       MaskDrawing.draw(mask, in: &context, size: size, color: accent.solid.opacity(0.55))
     }
     .allowsHitTesting(false)
+  }
+}
+
+// MARK: - LoRA sheet
+
+/// The LoRAs for a run. Special LoRAs (speed, AnyPaint, edit…) belong to workflows and are
+/// shown locked; normal LoRAs from loras/ can be switched on, with a strength each. Kept
+/// per workflow.
+struct LoRASheet: View {
+  @Bindable var studio: Studio
+  @Environment(Appearance.self) private var appearance
+
+  var body: some View {
+    if let wf = studio.workflow {
+      let chosen = studio.settings.choices(for: wf).loras ?? []
+      let normal = studio.workflows.normalLoRAs()
+      VStack(spacing: 6) {
+        sheetHeader(symbol: "square.stack.3d.up", label: wf.name, value: "LoRAs · \(chosen.count) on")
+        ScrollView {
+          VStack(spacing: 6) {
+            if !wf.settings.loras.isEmpty {
+              section("part of this workflow") {
+                ForEach(wf.settings.loras, id: \.file) { lora in
+                  HStack {
+                    Text(ComposerDock.loraName(lora.file)).font(.geist(14, .semibold)).foregroundStyle(Palette.muted)
+                    Spacer()
+                    Text(String(format: "%.2f", lora.strength)).font(.geistMono(12)).foregroundStyle(Palette.dim)
+                    Image(systemName: "lock.fill").font(.system(size: 11)).foregroundStyle(Palette.dim)
+                  }
+                  .frame(minHeight: 44)
+                }
+              }
+            }
+            section("add") {
+              if !wf.takesLoRAs {
+                note("\(wf.modelName) can’t load LoRAs yet.")
+              } else if normal.isEmpty {
+                note("No LoRA files yet. Put converted LoRAs (.ckpt) in loras/ in your share folder and sync.")
+              } else {
+                ForEach(Array(normal.enumerated()), id: \.element) { i, file in
+                  row(wf, file, chosen.first { $0.file == file }, last: i == normal.count - 1)
+                }
+              }
+            }
+          }
+          .padding(.bottom, 20)
+        }
+        .scrollIndicators(.hidden)
+      }
+      .padding(8)
+      .presentationDetents([.medium, .large])
+    }
+  }
+
+  private func row(_ wf: WorkflowFile, _ file: String, _ lora: LoRA?, last: Bool) -> some View {
+    VStack(spacing: 10) {
+      Toggle(
+        isOn: Binding(
+          get: { lora != nil },
+          set: { on in update(wf) { list in if on { list.append(LoRA(file: file)) } else { list.removeAll { $0.file == file } } } })
+      ) {
+        Text(ComposerDock.loraName(file)).font(.geist(14, .semibold)).foregroundStyle(lora == nil ? Palette.muted : Palette.fg)
+      }
+      .toggleStyle(AccentToggleStyle(accent: appearance.accent))
+      if let lora {
+        HStack(spacing: 12) {
+          Slider(
+            value: Binding(
+              get: { Double(lora.strength) },
+              set: { v in update(wf) { list in if let i = list.firstIndex(where: { $0.file == file }) { list[i].strength = Float(v) } } }),
+            in: -2...2, step: 0.05)
+          Text(String(format: "%.2f", lora.strength)).font(.geistMono(13, .semibold)).foregroundStyle(Palette.fg).frame(width: 44, alignment: .trailing)
+        }
+      }
+    }
+    .padding(.vertical, 11)
+    .overlay(alignment: .bottom) { if !last { Rectangle().fill(Palette.line).frame(height: 1) } }
+  }
+
+  private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    VStack(alignment: .leading, spacing: 6) {
+      Text(title).font(.geistMono(11)).foregroundStyle(Palette.muted).padding(.horizontal, 6)
+      VStack(spacing: 0) { content() }.padding(.horizontal, 14).panel()
+    }
+  }
+
+  private func note(_ text: String) -> some View {
+    Text(text).font(.geist(13)).foregroundStyle(Palette.muted).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 14)
+  }
+
+  private func update(_ wf: WorkflowFile, _ edit: (inout [LoRA]) -> Void) {
+    var c = studio.settings.choices(for: wf)
+    var list = c.loras ?? []
+    edit(&list)
+    c.loras = list
+    studio.settings.setChoices(c, for: wf)
   }
 }
 

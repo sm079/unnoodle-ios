@@ -46,6 +46,16 @@ final class SettingsStore {
 
   func choices(for wf: WorkflowFile) -> RunChoices { choices[wf.id] ?? RunChoices() }
 
+  /// Drops LoRAs that turned out to be part of a workflow (they're never user choices).
+  func removeLoRAs(_ files: Set<String>) {
+    var changed = false
+    for (id, c) in choices where c.loras?.contains(where: { files.contains($0.file) }) == true {
+      choices[id]?.loras = c.loras?.filter { !files.contains($0.file) }
+      changed = true
+    }
+    if changed { save() }
+  }
+
   func setChoices(_ c: RunChoices, for wf: WorkflowFile) {
     choices[wf.id] = c
     save()

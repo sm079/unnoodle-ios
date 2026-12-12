@@ -141,6 +141,7 @@ final class Studio {
   init() {
     selectedID = UserDefaults.standard.string(forKey: "selectedWorkflow")
     if workflow == nil { selectedID = workflows.all.first { $0.id == "moss-text-to-image" }?.id ?? workflows.all.first?.id }
+    settings.removeLoRAs(workflows.specialLoRAs)
   }
 
   var workflow: WorkflowFile? { workflows.workflow(selectedID) }
