@@ -31,8 +31,9 @@ enum FormatCompare {
         log("")
         log("== \(format), prompt \(index + 1), seed \(seed)")
         do {
-          let request = MOSSPipeline.Request(prompt: prompt, size: 1024, steps: 4, seed: seed)
-          let result = try autoreleasepool { try MOSSPipeline.generate(request, log: log) }
+          var run = Workflows.TextToImage(model: .moss, prompt: prompt, width: 1024, height: 1024)
+          run.sampler.seed = seed
+          let result = try autoreleasepool { try Workflows.run(run, log: log) }
           images.append(result.image)
         } catch {
           log("FAILED: \(error)")

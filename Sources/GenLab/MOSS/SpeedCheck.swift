@@ -166,10 +166,15 @@ enum SpeedCheck {
       for stage in stages { log("  \(stage)") }
       if mode == .pread { log("  " + readOrder()) }
       var steps: [String] = []
-      let request = MOSSPipeline.Request(prompt: prompt, size: 1024, steps: 3, seed: 1)
+      var settings = MOSSPipeline.defaultSampler
+      settings.steps = 3
+      settings.seed = 1
       let t1 = Date()
       _ = try autoreleasepool {
-        try MOSSPipeline.sample(context: context, request: request, useLoRA: true) {
+        try MOSSPipeline.sample(
+          context: context, gridHeight: 64, gridWidth: 64, settings: settings,
+          loras: [LoRA(file: MOSSPipeline.loraStore)], reference: nil
+        ) {
           steps.append($0.replacingOccurrences(of: "step ", with: "") + " - " + streamStats())
         }
       }

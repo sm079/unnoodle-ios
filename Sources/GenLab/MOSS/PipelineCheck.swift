@@ -54,10 +54,10 @@ enum PipelineCheck {
         }
       }
       let t0 = Date()
-      let image = try MOSSPipeline.decode(latents: tokens, grid: grid)
+      let image = try MOSSPipeline.decode(latents: tokens, gridHeight: grid, gridWidth: grid)
       let expected = try reference.floats("vae_image")  // [3, H, W] in [-1, 1]
       log("image \(compareImage(image, expected)), " + String(format: "%.1f s", Date().timeIntervalSince(t0)))
-      log("sigmas for 4 steps: \(MOSSPipeline.sigmas(steps: 4).map { String(format: "%.3f", $0) })")
+      log("sigmas for 4 steps: \(MOSSPipeline.defaultSampler.sigmas.map { String(format: "%.3f", $0) })")
     } catch {
       log("FAILED: \(error)")
     }
