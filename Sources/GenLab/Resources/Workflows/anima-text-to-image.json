@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "id": "anime-render",
-  "name": "Anime render",
-  "icon": "sparkles.rectangle.stack",
+  "id": "anima-text-to-image",
+  "name": "Anima (text to image)",
+  "icon": "sparkles",
   "color": "#FF6FAE",
   "tags": ["anima", "t2i"],
   "tagColors": { "anima": "#FF6FAE" },

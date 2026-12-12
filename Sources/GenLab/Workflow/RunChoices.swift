@@ -10,6 +10,8 @@ struct RunChoices: Codable, Equatable {
   var seed: UInt64 = .random(in: 0..<1_000_000)
   /// Pick a new seed before each run (the one used is written back to `seed`).
   var randomSeed = true
+  /// LoRAs added on top of the workflow's own.
+  var loras: [LoRA]?
 
   func apply(to base: RunSettings) -> RunSettings {
     var s = base
@@ -18,6 +20,7 @@ struct RunChoices: Codable, Equatable {
     if let size { s.size = size }
     s.sampler.seed = seed
     s.randomSeed = randomSeed
+    s.loras = base.loras + (loras ?? [])
     return s
   }
 }

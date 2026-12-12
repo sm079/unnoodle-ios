@@ -140,11 +140,13 @@ final class Studio {
 
   init() {
     selectedID = UserDefaults.standard.string(forKey: "selectedWorkflow")
-    if workflow == nil { selectedID = workflows.all.first { $0.id == "quick-render" }?.id ?? workflows.all.first?.id }
+    if workflow == nil { selectedID = workflows.all.first { $0.id == "moss-text-to-image" }?.id ?? workflows.all.first?.id }
   }
 
   var workflow: WorkflowFile? { workflows.workflow(selectedID) }
-  var running: Bool { run != nil }
+  /// Whether a run is going. Kept apart from `run` (which changes every step), so views
+  /// that only need this aren't redrawn on each progress update.
+  private(set) var running = false
 
   /// Model files the selected workflow needs and the phone lacks.
   var missingFiles: [String] {
@@ -191,11 +193,6 @@ final class Studio {
   func setPhoto(_ image: UIImage?, mask: PaintMask = PaintMask()) {
     photo = image.map(Self.upright)
     self.mask = mask
-  }
-
-  func useExample(_ example: EditExample) {
-    setPhoto(example.image, mask: workflow?.takesMask == true ? PaintMask(rect: example.region) : PaintMask())
-    prompt = workflow?.takesMask == true ? example.regionPrompt : example.instruction
   }
 
   /// Workflows that take a photo, for when one is attached to a text-only workflow.
@@ -271,6 +268,7 @@ final class Studio {
     let job = queue.removeFirst()
     let progress = RunProgress()
     self.progress = progress
+    running = true
     run = LiveRun(job: job, estimate: job.estimate, seed: job.settings.sampler.seed, preview: job.photo, aspect: job.aspect)
     progress.onUpdate = { update in Task { @MainActor [weak self] in self?.run?.update = update } }
     progress.onPreview = { image in
@@ -316,6 +314,7 @@ final class Studio {
   private func finish(_ outcome: Result<ImageResult, Error>, job: Job, log: URL?) {
     lastLog = log
     run = nil
+    running = false
     progress = nil
     UIApplication.shared.isIdleTimerDisabled = false
     switch outcome {

@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "id": "quick-render",
-  "name": "Quick render",
+  "id": "moss-text-to-image",
+  "name": "MOSS (text to image)",
   "icon": "sparkles",
   "color": "#3DDC97",
   "tags": ["moss", "t2i"],

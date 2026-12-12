@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "id": "repaint-area",
-  "name": "Repaint area",
+  "id": "moss-masked-edit",
+  "name": "MOSS (masked edit)",
   "icon": "paintbrush.pointed",
   "color": "#A98BFF",
   "tags": ["moss", "edit", "mask"],

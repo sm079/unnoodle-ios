@@ -108,6 +108,24 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
   /// What the composer asks for. Fixed per workflow.
   var takesPhoto: Bool { task != .textToImage }
   var takesMask: Bool { task == .repaint }
+  /// Whether the composer can add LoRAs (the MOSS engine stacks them; Anima can't yet).
+  var takesLoRAs: Bool { model == .moss }
+
+  /// "MOSS (text to image)" as ("MOSS", "text to image"); a name without a task stays whole.
+  var nameParts: (title: String, task: String?) {
+    guard name.hasSuffix(")"), let open = name.lastIndex(of: "(") else { return (name, nil) }
+    let title = name[..<open].trimmingCharacters(in: .whitespaces)
+    let task = name[name.index(after: open)..<name.index(before: name.endIndex)]
+    return title.isEmpty ? (name, nil) : (title, String(task))
+  }
+
+  /// LoRA files in the models folder that this workflow doesn't already use.
+  var availableLoRAs: [String] {
+    let folder = ModelFiles.directory.appendingPathComponent("loras", isDirectory: true)
+    let own = Set(settings.loras.map(\.file))
+    let names = (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []
+    return names.filter { $0.hasSuffix(".ckpt") }.map { "loras/\($0)" }.filter { !own.contains($0) }.sorted()
+  }
   var mainTag: String? { tags.first }
   var symbol: String { icon ?? (takesMask ? "paintbrush.pointed" : takesPhoto ? "wand.and.stars" : "sparkles") }
 

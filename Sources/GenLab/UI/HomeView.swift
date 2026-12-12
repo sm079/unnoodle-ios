@@ -31,12 +31,12 @@ struct HomeView: View {
           .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
-        // Fade out above the composer instead of ending on a hard line.
-        .mask {
-          VStack(spacing: 0) {
-            Color.black
-            LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom).frame(height: 30)
-          }
+        // Fade out above the composer instead of ending on a hard line. An overlay, not a
+        // mask: a mask makes the whole scrolling gallery render offscreen every frame.
+        .overlay(alignment: .bottom) {
+          LinearGradient(colors: [Palette.screen.opacity(0), Palette.screen], startPoint: .top, endPoint: .bottom)
+            .frame(height: 30)
+            .allowsHitTesting(false)
         }
         .overlay(alignment: .topTrailing) {
           if !filtering { floatingButtons.padding(.trailing, 12).padding(.top, 6) }
@@ -207,6 +207,44 @@ private struct LibraryView: View {
   var open: (HistoryRecord) -> Void
   var linkFolder: () -> Void
 
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      if let notice = studio.notice {
+        Button {
+          if ModelSync.hasFolder { studio.syncModels() } else { linkFolder() }
+        } label: {
+          HeaderPill(symbol: "externaldrive", label: "Models", value: notice)
+        }
+        .buttonStyle(.plain)
+      }
+      // Separate views, so a progress update redraws the run card, not the whole gallery.
+      RunSection(studio: studio)
+      DaysSection(studio: studio, open: open)
+    }
+  }
+}
+
+/// The run in flight, the queue and the last failure.
+private struct RunSection: View {
+  @Bindable var studio: Studio
+  var body: some View {
+    if let run = studio.run {
+      LiveRunCard(run: run) { studio.cancel(run.job.id) }
+    }
+    ForEach(Array(studio.queue.enumerated()), id: \.element.id) { i, job in
+      QueuedCard(job: job, position: i + 1) { studio.cancel(job.id) }
+    }
+    if let failure = studio.failure {
+      FailureCard(message: failure, log: studio.lastLog) { studio.failure = nil }
+    }
+  }
+}
+
+/// The filtered results, by day.
+private struct DaysSection: View {
+  @Bindable var studio: Studio
+  var open: (HistoryRecord) -> Void
+
   private var days: [(date: Date, records: [HistoryRecord])] {
     let calendar = Calendar.current
     var groups: [(Date, [HistoryRecord])] = []
@@ -222,38 +260,20 @@ private struct LibraryView: View {
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      if let notice = studio.notice {
-        Button {
-          if ModelSync.hasFolder { studio.syncModels() } else { linkFolder() }
-        } label: {
-          HeaderPill(symbol: "externaldrive", label: "Models", value: notice)
-        }
-        .buttonStyle(.plain)
+    let days = days
+    if days.isEmpty {
+      if studio.tokens.isEmpty {
+        if studio.history.records.isEmpty { EmptyLibrary() }
+      } else {
+        Text("Nothing matches.").font(.geist(14)).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
       }
-      if let run = studio.run {
-        LiveRunCard(run: run) { studio.cancel(run.job.id) }
-      }
-      ForEach(Array(studio.queue.enumerated()), id: \.element.id) { i, job in
-        QueuedCard(job: job, position: i + 1) { studio.cancel(job.id) }
-      }
-      if let failure = studio.failure {
-        FailureCard(message: failure, log: studio.lastLog) { studio.failure = nil }
-      }
-      let days = days
-      if days.isEmpty, studio.run == nil {
-        if studio.tokens.isEmpty {
-          EmptyLibrary()
-        } else {
-          Text("Nothing matches.").font(.geist(14)).foregroundStyle(Palette.muted).frame(maxWidth: .infinity).padding(.vertical, 60)
-        }
-      }
-      ForEach(days, id: \.date) { day in
-        DaySection(date: day.date, records: day.records, open: open)
-      }
+    }
+    ForEach(days, id: \.date) { day in
+      DaySection(date: day.date, records: day.records, open: open)
     }
   }
 }
+
 
 private struct DaySection: View {
   let date: Date
@@ -328,7 +348,7 @@ private struct Thumb: View {
       .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
       .overlay(alignment: .bottomLeading) {
         HStack(spacing: 4) {
-          OverlayTag(text: record.modelTag, color: Color(hexString: record.kind == .anima ? "#FF6FAE" : "#3DDC97"))
+          OverlayTag(text: record.workflowTag)
           if let seconds = record.seconds { OverlayTag(text: "\(Int(seconds.rounded())) s") }
         }
         .padding(7)
@@ -457,12 +477,8 @@ private struct LiveRunCard: View {
     } else if let preview = run.preview {
       Image(uiImage: preview).resizable().scaledToFill().blur(radius: 20).opacity(0.5)
     } else {
-      TimelineView(.animation) { context in
-        let t = context.date.timeIntervalSinceReferenceDate
-        RadialGradient(
-          colors: [appearance.accent.solid.opacity(0.22), Palette.panel],
-          center: UnitPoint(x: 0.5 + 0.25 * cos(t / 2.5), y: 0.5 + 0.25 * sin(t / 3.1)), startRadius: 10, endRadius: 300)
-      }
+      // Static on purpose: continuous animation here competed with the model for the GPU.
+      RadialGradient(colors: [appearance.accent.solid.opacity(0.2), Palette.panel], center: .center, startRadius: 10, endRadius: 300)
     }
   }
 

@@ -203,6 +203,8 @@ struct SegmentBar<Value: Hashable>: View {
 struct RaisedButtonStyle: ButtonStyle {
   var accent: Accent
   var dark = false
+  /// Off while a run is going: the GPU is busy.
+  var shine = true
 
   func makeBody(configuration: Configuration) -> some View {
     let pressed = configuration.isPressed
@@ -216,7 +218,7 @@ struct RaisedButtonStyle: ButtonStyle {
             shape.fill(LinearGradient(colors: [Palette.chipHi, Palette.chip], startPoint: .top, endPoint: .bottom))
           } else {
             shape.fill(accent.gradient)
-            Sheen().clipShape(shape)
+            if shine { Sheen().clipShape(shape) }
           }
           shape.strokeBorder(
             LinearGradient(
@@ -232,29 +234,28 @@ struct RaisedButtonStyle: ButtonStyle {
   }
 }
 
-/// A light band crossing the button every few seconds.
+/// A light band crossing the button every few seconds. Driven by a repeating animation
+/// rather than a per-frame timeline, so the view isn't rebuilt every frame.
 private struct Sheen: View {
+  @State private var across = false
   var body: some View {
-    TimelineView(.animation) { context in
-      GeometryReader { geo in
-        let period = 6.5
-        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
-        let phase = min(1, t / 0.18)
-        // A soft diagonal band, much taller than the button so its ends never show.
-        LinearGradient(
-          stops: [
-            .init(color: .clear, location: 0), .init(color: .white.opacity(0.18), location: 0.3),
-            .init(color: .white.opacity(0.5), location: 0.5), .init(color: .white.opacity(0.18), location: 0.7),
-            .init(color: .clear, location: 1),
-          ], startPoint: .leading, endPoint: .trailing
-        )
-        .frame(width: geo.size.width * 0.5, height: geo.size.height * 4)
-        .rotationEffect(.degrees(20))
-        .position(x: -geo.size.width * 0.35 + phase * geo.size.width * 1.7, y: geo.size.height / 2)
-        .opacity(t < 0.18 ? 1 : 0)
-      }
+    GeometryReader { geo in
+      // A soft diagonal band, much taller than the button so its ends never show.
+      LinearGradient(
+        stops: [
+          .init(color: .clear, location: 0), .init(color: .white.opacity(0.18), location: 0.3),
+          .init(color: .white.opacity(0.5), location: 0.5), .init(color: .white.opacity(0.18), location: 0.7),
+          .init(color: .clear, location: 1),
+        ], startPoint: .leading, endPoint: .trailing
+      )
+      .frame(width: geo.size.width * 0.5, height: geo.size.height * 4)
+      .rotationEffect(.degrees(20))
+      .position(x: across ? geo.size.width * 1.35 : -geo.size.width * 0.35, y: geo.size.height / 2)
     }
     .allowsHitTesting(false)
+    .onAppear {
+      withAnimation(.easeInOut(duration: 1.2).delay(5.3).repeatForever(autoreverses: false)) { across = true }
+    }
   }
 }
 
@@ -413,4 +414,52 @@ struct WorkflowIcon: View {
 
 extension WorkflowFile {
   func color(forTag tag: String) -> Color? { Color(hexString: tagColors?[tag]) }
+}
+
+// MARK: - Input groups
+
+/// An input in the composer's chip row: a tiny icon, then its options side by side.
+struct InputGroup<Content: View>: View {
+  var highlight: Accent?
+  @ViewBuilder var content: Content
+  var body: some View {
+    HStack(spacing: 3) { content }
+      .padding(3)
+      .background(highlight.map { $0.tint } ?? Palette.chip, in: .rounded(12))
+      .overlay {
+        if let highlight { RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(highlight.line) }
+      }
+  }
+}
+
+/// One option inside an input group.
+struct GroupOption: View {
+  var symbol: String?
+  var title: String?
+  var detail: String?
+  var dashed = false
+  var on = false
+  @Environment(Appearance.self) private var appearance
+
+  var body: some View {
+    HStack(spacing: 5) {
+      if let symbol { Image(systemName: symbol).font(.system(size: 12, weight: .bold)) }
+      if let title { Text(title).font(.geist(12, .semibold)).lineLimit(1) }
+      if let detail { Text(detail).font(.geistMono(10)).foregroundStyle(Palette.muted) }
+    }
+    .foregroundStyle(on ? appearance.accent.solid : dashed ? Palette.muted : Palette.fg)
+    .padding(.horizontal, title == nil ? 0 : 8)
+    .frame(minWidth: 30, minHeight: 30)
+    .background {
+      if dashed {
+        RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Palette.chipHi, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+      } else {
+        RoundedRectangle(cornerRadius: 9, style: .continuous).fill(on ? appearance.accent.tint : Palette.chipHi)
+      }
+    }
+    .overlay {
+      if on { RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(appearance.accent.line) }
+    }
+    .contentShape(.rounded(9))
+  }
 }

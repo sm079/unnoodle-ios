@@ -13,7 +13,10 @@ struct ComposerDock: View {
   @State private var photoItem: PhotosPickerItem?
   @State private var sheet: DockSheet?
   @State private var showingMask = false
-  @State private var pendingPhoto: UIImage?
+  /// The LoRA whose strength is shown under the chip row.
+  @State private var openLoRA: String?
+  /// Whether the LoRA files are listed under the chip row.
+  @State private var addingLoRA = false
   @FocusState private var focused: Bool
 
   enum DockSheet: String, Identifiable {
@@ -23,10 +26,7 @@ struct ComposerDock: View {
 
   var body: some View {
     VStack(spacing: 6) {
-      if let workflow = studio.workflow {
-        if !studio.missingFiles.isEmpty { missingNote(workflow) }
-        if workflow.takesPhoto { photoRow(workflow) }
-      }
+      if let workflow = studio.workflow, !studio.missingFiles.isEmpty { missingNote(workflow) }
       composer
       HStack(spacing: 6) {
         Button(action: showWorkflows) { WorkflowChip(workflow: studio.workflow, missing: !studio.missingFiles.isEmpty) }
@@ -56,19 +56,6 @@ struct ComposerDock: View {
         MaskEditor(photo: photo, mask: $studio.mask).environment(appearance)
       }
     }
-    .confirmationDialog(
-      "Use this photo for…", isPresented: Binding(get: { pendingPhoto != nil }, set: { if !$0 { pendingPhoto = nil } }),
-      titleVisibility: .visible
-    ) {
-      ForEach(studio.photoWorkflows) { wf in
-        Button(wf.name + (wf.missingFiles.isEmpty ? "" : " (model missing)")) {
-          studio.select(wf)
-          studio.setPhoto(pendingPhoto)
-          pendingPhoto = nil
-        }
-      }
-      Button("Cancel", role: .cancel) { pendingPhoto = nil }
-    }
   }
 
   // MARK: Missing model
@@ -88,52 +75,6 @@ struct ComposerDock: View {
     .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.danger.opacity(0.3)))
   }
 
-  // MARK: Photo slot
-
-  @ViewBuilder private func photoRow(_ workflow: WorkflowFile) -> some View {
-    if let photo = studio.photo {
-      HStack(spacing: 6) {
-        Button {
-          if workflow.takesMask { showingMask = true }
-        } label: {
-          HStack(spacing: 10) {
-            Image(uiImage: photo).resizable().scaledToFill()
-              .frame(width: 46, height: 46)
-              .overlay { if workflow.takesMask { MaskPreview(mask: studio.mask, accent: appearance.accent) } }
-              .clipShape(.rounded(Radius.inner))
-            LabelValue(
-              label: "\(workflow.takesMask ? "photo + mask" : "photo") · \(Int(photo.size.width))×\(Int(photo.size.height))",
-              value: workflow.takesMask ? (studio.mask.isEmpty ? "Tap to paint the area ›" : "Mask ›") : "Photo")
-            Spacer(minLength: 0)
-          }
-          .padding(6)
-          .panel(outline: workflow.takesMask && !studio.mask.isEmpty ? appearance.accent.line : Palette.line)
-        }
-        .buttonStyle(.plain)
-        Button { studio.setPhoto(nil) } label: { SquareIcon(symbol: "xmark") }
-          .buttonStyle(.plain)
-      }
-    } else {
-      HStack(spacing: 6) {
-        PhotosPicker(selection: $photoItem, matching: .images) {
-          HeaderPill(symbol: "photo.badge.plus", label: workflow.takesMask ? "photo + mask" : "photo", value: "Choose photo…")
-        }
-        .buttonStyle(.plain)
-        ForEach(EditExample.all) { example in
-          Button { studio.useExample(example) } label: {
-            if let image = example.image {
-              Image(uiImage: image).resizable().scaledToFill()
-                .frame(width: 52, height: 52)
-                .clipShape(.rounded(Radius.panel))
-                .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
-            }
-          }
-          .buttonStyle(.plain)
-        }
-      }
-    }
-  }
-
   // MARK: Prompt and chips
 
   private var composer: some View {
@@ -146,10 +87,16 @@ struct ComposerDock: View {
         .focused($focused)
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
-      HStack(spacing: 6) {
-        chips
-        Spacer(minLength: 0)
+      // One line of input groups that scrolls sideways, fading at the right edge.
+      ScrollView(.horizontal, showsIndicators: false) {
+        HStack(spacing: 6) { chips }
+          .padding(.trailing, 24)
       }
+      .scrollClipDisabled(false)
+      .mask(
+        LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+      )
+      inlineOptions
     }
     .padding(.horizontal, 10)
     .padding(.top, 12)
@@ -175,24 +122,136 @@ struct ComposerDock: View {
     if let wf = studio.workflow {
       let s = studio.runSettings
       let c = studio.settings.choices(for: wf)
-      if !wf.takesPhoto {
-        PhotosPicker(selection: $photoItem, matching: .images) { ChipLabel(symbol: "plus") }
-          .buttonStyle(.plain)
-        Button { sheet = .shape } label: {
-          ChipLabel(title: ShapeSheet.ratioName(s.width, s.height), detail: ShapeSheet.resolutionName(s.width, s.height))
+      if wf.takesPhoto { imageGroup(wf) }
+      loraGroup(wf, c)
+      Button { sheet = .shape } label: {
+        if wf.takesPhoto {
+          ChipLabel(title: ShapeSheet.megapixels(s.size * s.size))
+        } else {
+          ChipLabel(title: ShapeSheet.ratioName(s.width, s.height), detail: ShapeSheet.megapixels(s.width * s.height))
         }
-        .buttonStyle(.plain)
-      } else {
-        if wf.takesMask, studio.photo != nil {
-          Button { showingMask = true } label: { ChipLabel(symbol: "paintbrush.pointed", title: "Mask", on: !studio.mask.isEmpty) }
-            .buttonStyle(.plain)
-        }
-        Button { sheet = .shape } label: { ChipLabel(title: "\(s.size)") }
-          .buttonStyle(.plain)
       }
+      .buttonStyle(.plain)
       Button { sheet = .seed } label: { ChipLabel(symbol: c.randomSeed ? "dice" : "lock.fill", on: !c.randomSeed) }
         .buttonStyle(.plain)
     }
+  }
+
+  /// [photo · paint mask · remove]; tap the photo for a new one. Highlighted while still needed.
+  @ViewBuilder private func imageGroup(_ wf: WorkflowFile) -> some View {
+    if let photo = studio.photo {
+      InputGroup {
+        PhotosPicker(selection: $photoItem, matching: .images) {
+          Image(uiImage: photo).resizable().scaledToFill()
+            .frame(width: 30, height: 30)
+            .overlay { if wf.takesMask { MaskPreview(mask: studio.mask, accent: appearance.accent) } }
+            .clipShape(.rounded(9))
+        }
+        .buttonStyle(.plain)
+        if wf.takesMask {
+          Button { showingMask = true } label: { GroupOption(symbol: "paintbrush.pointed", on: !studio.mask.isEmpty) }
+            .buttonStyle(.plain)
+        }
+        Button { studio.setPhoto(nil) } label: { GroupOption(symbol: "xmark") }
+          .buttonStyle(.plain)
+      }
+    } else {
+      InputGroup(highlight: appearance.accent) {
+        Image(systemName: "photo").font(.system(size: 14, weight: .semibold)).foregroundStyle(appearance.accent.solid)
+          .frame(width: 30, height: 30)
+        PhotosPicker(selection: $photoItem, matching: .images) { GroupOption(symbol: "plus", title: "image", dashed: true) }
+          .buttonStyle(.plain)
+      }
+    }
+  }
+
+  /// [LoRA icon · name strength … · +]. Tap a LoRA for its strength, + for the files.
+  private func loraGroup(_ wf: WorkflowFile, _ c: RunChoices) -> some View {
+    InputGroup {
+      Image(systemName: "square.stack.3d.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.fg)
+        .frame(width: 30, height: 30)
+      ForEach(c.loras ?? [], id: \.file) { lora in
+        Button {
+          addingLoRA = false
+          openLoRA = openLoRA == lora.file ? nil : lora.file
+        } label: {
+          GroupOption(title: Self.loraName(lora.file), detail: String(format: "%.2f", lora.strength), on: openLoRA == lora.file)
+        }
+        .buttonStyle(.plain)
+      }
+      Button {
+        openLoRA = nil
+        addingLoRA.toggle()
+      } label: {
+        GroupOption(symbol: "plus", title: (c.loras ?? []).isEmpty ? "LoRA" : nil, dashed: true, on: addingLoRA)
+      }
+      .buttonStyle(.plain)
+    }
+  }
+
+  /// Under the chip row: a LoRA's strength, the LoRA files to add, or why there are none.
+  @ViewBuilder private var inlineOptions: some View {
+    if let wf = studio.workflow {
+      if addingLoRA {
+        if !wf.takesLoRAs {
+          inlineNote("\(wf.modelName) can’t load LoRAs yet.")
+        } else {
+          let chosen = Set((studio.settings.choices(for: wf).loras ?? []).map(\.file))
+          let files = wf.availableLoRAs.filter { !chosen.contains($0) }
+          if files.isEmpty {
+            inlineNote("No other LoRA files in loras/.")
+          } else {
+            ScrollView(.horizontal, showsIndicators: false) {
+              HStack(spacing: 6) {
+                ForEach(files, id: \.self) { file in
+                  Button {
+                    updateLoRAs(wf) { $0.append(LoRA(file: file)) }
+                    addingLoRA = false
+                    openLoRA = file
+                  } label: { ChipLabel(symbol: "plus", title: Self.loraName(file)) }
+                  .buttonStyle(.plain)
+                }
+              }
+            }
+          }
+        }
+      } else if let file = openLoRA, let lora = (studio.settings.choices(for: wf).loras ?? []).first(where: { $0.file == file }) {
+        HStack(spacing: 10) {
+          Text(Self.loraName(file)).font(.geistMono(11)).foregroundStyle(Palette.muted).lineLimit(1)
+          Slider(
+            value: Binding(
+              get: { Double(lora.strength) },
+              set: { v in updateLoRAs(wf) { list in if let i = list.firstIndex(where: { $0.file == file }) { list[i].strength = Float(v) } } }),
+            in: -2...2, step: 0.05)
+          Text(String(format: "%.2f", lora.strength)).font(.geistMono(12, .semibold)).foregroundStyle(Palette.fg).frame(width: 40)
+          Button {
+            updateLoRAs(wf) { $0.removeAll { $0.file == file } }
+            openLoRA = nil
+          } label: { GroupOption(symbol: "trash") }
+          .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 4)
+      }
+    }
+  }
+
+  private func inlineNote(_ text: String) -> some View {
+    Text(text).font(.geist(12.5)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
+  }
+
+  private func updateLoRAs(_ wf: WorkflowFile, _ edit: (inout [LoRA]) -> Void) {
+    var c = studio.settings.choices(for: wf)
+    var list = c.loras ?? []
+    edit(&list)
+    c.loras = list
+    studio.settings.setChoices(c, for: wf)
+  }
+
+  /// "loras/moss_film_grain_lora_f16.ckpt" → "film grain".
+  static func loraName(_ file: String) -> String {
+    var name = ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+    for cut in ["moss_image_", "moss_", "_lora_f16", "_lora", "_f16"] { name = name.replacingOccurrences(of: cut, with: "") }
+    return name.replacingOccurrences(of: "_", with: " ")
   }
 
   // MARK: Button
@@ -217,7 +276,7 @@ struct ComposerDock: View {
           Text(subtitle).font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
         }
       }
-      .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+      .buttonStyle(RaisedButtonStyle(accent: appearance.accent, shine: !studio.running))
       .disabled(studio.blocker != nil)
       .opacity(studio.blocker != nil ? 0.55 : 1)
     }
@@ -234,11 +293,7 @@ struct ComposerDock: View {
     guard let item else { return }
     Task {
       if let data = try? await item.loadTransferable(type: Data.self), let image = UIImage(data: data) {
-        if studio.workflow?.takesPhoto == true {
-          studio.setPhoto(image)
-        } else {
-          pendingPhoto = image  // asks which workflow should take it
-        }
+        studio.setPhoto(image)
       }
       photoItem = nil
     }
@@ -253,13 +308,14 @@ struct WorkflowChip: View {
   var body: some View {
     HStack(spacing: 9) {
       if let workflow { WorkflowIcon(workflow: workflow, size: 32) } else { IconTile(symbol: "questionmark", small: true) }
-      VStack(alignment: .leading, spacing: 3) {
-        if missing {
-          TagPill(text: "model missing", color: Palette.danger, small: true)
-        } else if let tag = workflow?.mainTag {
-          TagPill(text: tag, color: workflow?.color(forTag: tag), small: true)
+      VStack(alignment: .leading, spacing: 2) {
+        if missing { TagPill(text: "model missing", color: Palette.danger, small: true) }
+        if let parts = workflow?.nameParts {
+          Text(parts.title).font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
+          if let task = parts.task { Text(task).font(.geistMono(10.5)).foregroundStyle(Palette.muted).lineLimit(1) }
+        } else {
+          Text("Choose a workflow").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg)
         }
-        Text(workflow?.name ?? "Choose a workflow").font(.geist(13.5, .semibold)).foregroundStyle(Palette.fg).lineLimit(1)
       }
       Spacer(minLength: 0)
       Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(Palette.muted)
@@ -374,6 +430,9 @@ struct ShapeSheet: View {
   static let ratios: [(w: Int, h: Int)] = [(1, 1), (4, 5), (3, 4), (2, 3), (9, 16), (16, 9), (3, 2), (4, 3)]
   static let resolutions = [512, 768, 1024]
 
+  /// "1.00 MP" for a pixel count.
+  static func megapixels(_ pixels: Int) -> String { String(format: "%.2f MP", Double(pixels) / 1_048_576) }
+
   static func size(ratio: (w: Int, h: Int), resolution: Int) -> (Int, Int) {
     let area = Double(resolution * resolution)
     let w = (area * Double(ratio.w) / Double(ratio.h)).squareRoot()
@@ -409,12 +468,21 @@ struct ShapeSheet: View {
         .padding(6)
         .panel()
       }
-      SegmentBar(
-        items: Self.resolutions.map { .init(value: $0, title: "\($0)") },
-        selection: Binding(
-          get: { isPhoto ? s.size : Int(Self.resolutionName(s.width, s.height)) ?? 0 },
-          set: { setResolution($0) }),
-        height: 34)
+      VStack(spacing: 10) {
+        HStack(alignment: .firstTextBaseline) {
+          Text("size").font(.geistMono(12)).foregroundStyle(Palette.muted)
+          Spacer()
+          Text(String(format: "%.2f", Double(units(s)) / 1024)).font(.geist(28, .bold)).tracking(-0.8).foregroundStyle(Palette.fg)
+          Text("MP").font(.geistMono(13)).foregroundStyle(Palette.muted)
+        }
+        Slider(value: Binding(get: { Double(units(s)) }, set: { setUnits(Int($0)) }), in: 256...2048, step: 32)
+        HStack {
+          ForEach(["0.25", "0.5", "1", "1.5", "2 MP"], id: \.self) { Text($0) }
+            .font(.geistMono(10)).foregroundStyle(Palette.dim).frame(maxWidth: .infinity)
+        }
+      }
+      .padding(12)
+      .panel()
       VStack(spacing: 0) {
         row("pixels", pixels(s))
         Divider().overlay(Palette.line)
@@ -425,7 +493,7 @@ struct ShapeSheet: View {
       Spacer(minLength: 0)
     }
     .padding(8)
-    .presentationDetents([.height(isPhoto ? 270 : 450)])
+    .presentationDetents([.height(isPhoto ? 290 : 480)])
   }
 
   private func change(_ edit: (inout RunChoices) -> Void) {
@@ -439,7 +507,7 @@ struct ShapeSheet: View {
     let on = Self.ratioName(s.width, s.height) == "\(r.w):\(r.h)"
     let scale = 22 / Double(max(r.w, r.h))
     return Button {
-      let side = Int(Self.resolutionName(s.width, s.height)) ?? 768
+      let side = Int(Double(s.width * s.height).squareRoot().rounded())
       let (w, h) = Self.size(ratio: r, resolution: side)
       change {
         $0.width = w
@@ -463,6 +531,27 @@ struct ShapeSheet: View {
       .contentShape(.rect)
     }
     .buttonStyle(.plain)
+  }
+
+  /// Size as slider units: pixels / 1024, so 1024 units = 1 MP; steps of 32.
+  private func units(_ s: RunSettings) -> Int {
+    let pixels = isPhoto ? s.size * s.size : s.width * s.height
+    return max(256, min(2048, Int((Double(pixels) / 1024 / 32).rounded()) * 32))
+  }
+
+  private func setUnits(_ value: Int) {
+    let side = Int((Double(value) * 1024).squareRoot().rounded())
+    if isPhoto {
+      change { $0.size = max(16, (side + 8) / 16 * 16) }
+    } else {
+      let s = studio.runSettings
+      let ratio = Self.ratios.first { Self.ratioName(s.width, s.height) == "\($0.w):\($0.h)" } ?? (1, 1)
+      let (w, h) = Self.size(ratio: ratio, resolution: side)
+      change {
+        $0.width = w
+        $0.height = h
+      }
+    }
   }
 
   private func setResolution(_ value: Int) {
