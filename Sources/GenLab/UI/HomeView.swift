@@ -8,38 +8,26 @@ struct HomeView: View {
   @State private var showingDiagnostics = false
   @State private var linkingFolder = false
   @State private var opened: HistoryRecord?
-  @State private var dockHeight: CGFloat = 0
-
   var body: some View {
     NavigationStack {
-      ZStack(alignment: .bottom) {
+      // The library is the base layer; it ends where the composer starts.
+      VStack(spacing: 0) {
+        TopBar(studio: studio, showDiagnostics: { showingDiagnostics = true }, linkFolder: { linkingFolder = true })
+          .padding(.horizontal, 8)
+          .padding(.bottom, 6)
         ScrollView {
           LibraryView(studio: studio, open: { opened = $0 }, linkFolder: { linkingFolder = true })
             .padding(.horizontal, 8)
-            .padding(.top, 4)
-            .padding(.bottom, 12)
+            .padding(.vertical, 6)
         }
         .scrollDismissesKeyboard(.interactively)
-        .contentMargins(.bottom, max(0, dockHeight - 12), for: .scrollContent)
-        .safeAreaInset(edge: .top, spacing: 0) {
-          TopBar(studio: studio, showDiagnostics: { showingDiagnostics = true }, linkFolder: { linkingFolder = true })
-            .padding(.horizontal, 8)
-            .padding(.bottom, 6)
-            .background(Palette.screen.opacity(0.92).ignoresSafeArea(edges: .top))
-        }
         // The dock floats 22 pt from the bottom edge, just above the home indicator.
         ComposerDock(studio: studio)
           .padding(.horizontal, 8)
+          .padding(.top, 6)
           .padding(.bottom, 22)
-          .background {
-            GeometryReader { geo in
-              Color.clear
-                .onAppear { dockHeight = geo.size.height }
-                .onChange(of: geo.size.height) { _, h in dockHeight = h }
-            }
-          }
-          .ignoresSafeArea(.container, edges: .bottom)
       }
+      .ignoresSafeArea(.container, edges: .bottom)
       .background(Palette.screen.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(isPresented: $showingDiagnostics) {
@@ -118,7 +106,6 @@ private struct LibraryView: View {
   @Bindable var studio: Studio
   var open: (HistoryRecord) -> Void
   var linkFolder: () -> Void
-  @Environment(Appearance.self) private var appearance
 
   private var days: [(date: Date, records: [HistoryRecord])] {
     let records = studio.history.records.filter(studio.filter.includes)
@@ -136,7 +123,7 @@ private struct LibraryView: View {
   }
 
   var body: some View {
-    VStack(spacing: 8) {
+    VStack(alignment: .leading, spacing: 10) {
       if let notice = studio.notice {
         Button {
           if ModelSync.hasFolder { studio.syncModels() } else { linkFolder() }
@@ -145,8 +132,8 @@ private struct LibraryView: View {
         }
         .buttonStyle(.plain)
       }
-      if studio.run != nil {
-        LiveRunCard(studio: studio)
+      if let run = studio.run {
+        LiveRunCard(run: run)
       }
       if let failure = studio.failure {
         FailureCard(message: failure, log: studio.lastLog) { studio.failure = nil }
@@ -168,25 +155,24 @@ private struct DaySection: View {
   var open: (HistoryRecord) -> Void
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      HStack(spacing: 10) {
-        IconTile(symbol: "photo", small: true)
-        LabelValue(label: date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()), value: title)
+    VStack(alignment: .leading, spacing: 8) {
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(title).font(.geist(17, .bold)).foregroundStyle(Palette.fg)
+        Text(date.formatted(.dateTime.weekday(.abbreviated).month(.abbreviated).day()))
+          .font(.geistMono(11)).foregroundStyle(Palette.muted)
         Spacer()
+        Text("\(records.count)").font(.geistMono(11)).foregroundStyle(Palette.dim)
       }
-      .padding(.horizontal, 6)
-      .padding(.top, 4)
+      .padding(.horizontal, 4)
+      .padding(.top, 6)
       Masonry(records: records, open: open)
     }
-    .shell()
   }
 
   private var title: String {
-    let name =
-      Calendar.current.isDateInToday(date) ? "Today"
+    Calendar.current.isDateInToday(date) ? "Today"
       : Calendar.current.isDateInYesterday(date) ? "Yesterday"
       : date.formatted(.dateTime.month(.wide).day())
-    return "\(name) · \(records.count) image\(records.count == 1 ? "" : "s")"
   }
 }
 
@@ -252,15 +238,18 @@ private struct Thumb: View {
 private struct OverlayTag: View {
   let text: String
   var strong = false
+  var symbol: String?
   @Environment(Appearance.self) private var appearance
   var body: some View {
-    Text(text)
-      .font(.geistMono(10, .semibold))
-      .foregroundStyle(strong ? appearance.accent.solid : .white)
-      .padding(.horizontal, 6)
-      .padding(.vertical, 4)
-      .background(.ultraThinMaterial.opacity(0.9), in: .rounded(Radius.tag))
-      .environment(\.colorScheme, .dark)
+    HStack(spacing: 4) {
+      if let symbol { Image(systemName: symbol).font(.system(size: 9, weight: .bold)) }
+      Text(text).font(.geistMono(10, .semibold))
+    }
+    .foregroundStyle(strong ? appearance.accent.solid : .white)
+    .padding(.horizontal, 6)
+    .padding(.vertical, 4)
+    .background(.ultraThinMaterial.opacity(0.9), in: .rounded(Radius.tag))
+    .environment(\.colorScheme, .dark)
   }
 }
 
@@ -272,8 +261,7 @@ private struct EmptyLibrary: View {
       Text("Write a prompt below and press Generate.").font(.geist(13)).foregroundStyle(Palette.muted)
     }
     .frame(maxWidth: .infinity)
-    .padding(.vertical, 48)
-    .shell()
+    .padding(.vertical, 80)
   }
 }
 
@@ -291,111 +279,108 @@ private struct FailureCard: View {
           .buttonStyle(.plain).foregroundStyle(Palette.muted).padding(8)
       }
       Text(message).font(.geistMono(12)).foregroundStyle(Palette.danger).textSelection(.enabled)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 4)
       if let log {
         ShareLink(item: log) { ChipLabel(symbol: "doc.text", title: "Export log") }
-          .padding(.horizontal, 4)
       }
     }
-    .padding(.bottom, 4)
-    .shell()
+    .padding(8)
+    .panel()
   }
 }
 
 // MARK: - Live run
 
+/// The run in flight: the live preview at the output's shape, with progress on top.
 private struct LiveRunCard: View {
-  @Bindable var studio: Studio
+  let run: LiveRun
   @Environment(Appearance.self) private var appearance
 
   var body: some View {
-    if let run = studio.run {
-      TimelineView(.periodic(from: run.started, by: 1)) { context in
-        let elapsed = context.date.timeIntervalSince(run.started)
-        VStack(spacing: 6) {
-          ZStack {
-            backdrop(run)
-            VStack(spacing: 10) {
-              ZStack {
-                ProgressRing(fraction: fraction(run, elapsed: elapsed), accent: appearance.accent)
-                  .frame(width: 150, height: 150)
-                VStack(spacing: 2) {
-                  if run.update.steps > 0, run.update.stage == "sampling" {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                      Text("\(run.update.step)").font(.geist(46, .bold)).tracking(-2)
-                      Text("/\(run.update.steps)").font(.geistMono(16)).foregroundStyle(Palette.muted)
-                    }
-                    Text("step").font(.geistMono(10.5)).foregroundStyle(Palette.muted)
-                  } else {
-                    Text(stageTitle(run)).font(.geist(15, .semibold)).multilineTextAlignment(.center)
-                  }
-                }
-                .foregroundStyle(Palette.fg)
-              }
-              if run.cancelling {
-                Text("Stopping after this step…").font(.geist(12, .medium)).foregroundStyle(Palette.muted)
-              }
-            }
+    TimelineView(.periodic(from: run.started, by: 1)) { context in
+      let elapsed = context.date.timeIntervalSince(run.started)
+      Palette.panel
+        .aspectRatio(run.aspect, contentMode: .fit)
+        .frame(maxHeight: 460)
+        .overlay { picture }
+        .clipShape(.rounded(Radius.panel))
+        .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
+        .overlay(alignment: .topLeading) {
+          HStack(spacing: 4) {
+            OverlayTag(text: status, strong: true)
+            if run.update.promptCached { OverlayTag(text: "prompt cached", symbol: "bolt.fill") }
+            Spacer()
+            if run.cancelling { OverlayTag(text: "stopping after this step") }
           }
-          .frame(height: 280)
-          .frame(maxWidth: .infinity)
-          .clipShape(.rounded(Radius.panel))
-          .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
-
-          HStack(spacing: 6) {
-            stat("clock", "Elapsed", clock(elapsed))
-            stat("hourglass", "Left", "~" + clock(max(0, run.estimate - elapsed)))
-            stat("dice", "Seed", "\(run.seed)")
-          }
+          .padding(8)
         }
-        .shell()
-      }
+        .overlay(alignment: .bottom) {
+          VStack(spacing: 7) {
+            HStack(spacing: 4) {
+              OverlayTag(text: clock(elapsed), symbol: "clock")
+              OverlayTag(text: "~" + clock(max(0, run.estimate - elapsed)) + " left")
+              Spacer()
+              OverlayTag(text: "\(run.seed)", symbol: "dice")
+            }
+            ProgressBar(fraction: fraction(elapsed), accent: appearance.accent)
+          }
+          .padding(8)
+        }
+        .frame(maxWidth: .infinity)
     }
   }
 
-  @ViewBuilder private func backdrop(_ run: LiveRun) -> some View {
-    if let preview = run.preview {
-      Image(uiImage: preview).resizable().scaledToFill().blur(radius: 26).opacity(0.55).scaleEffect(1.25)
+  @ViewBuilder private var picture: some View {
+    if let latest = run.latest {
+      Image(uiImage: latest).resizable().interpolation(.medium).scaledToFill()
+        .transition(.opacity)
+    } else if let preview = run.preview {
+      Image(uiImage: preview).resizable().scaledToFill().blur(radius: 20).opacity(0.5)
     } else {
       TimelineView(.animation) { context in
         let t = context.date.timeIntervalSinceReferenceDate
         RadialGradient(
-          colors: [appearance.accent.solid.opacity(0.35), Palette.panel],
-          center: UnitPoint(x: 0.5 + 0.2 * cos(t / 3), y: 0.5 + 0.2 * sin(t / 4)), startRadius: 10, endRadius: 260)
+          colors: [appearance.accent.solid.opacity(0.22), Palette.panel],
+          center: UnitPoint(x: 0.5 + 0.25 * cos(t / 2.5), y: 0.5 + 0.25 * sin(t / 3.1)), startRadius: 10, endRadius: 300)
       }
     }
   }
 
-  private func stat(_ symbol: String, _ label: String, _ value: String) -> some View {
-    HStack(spacing: 8) {
-      IconTile(symbol: symbol, small: true)
-      LabelValue(label: label, value: value, mono: true)
-      Spacer(minLength: 0)
-    }
-    .padding(5)
-    .panel()
-  }
-
-  private func fraction(_ run: LiveRun, elapsed: Double) -> Double {
-    if run.update.stage == "sampling", run.update.steps > 0 {
-      return Double(run.update.step) / Double(run.update.steps)
-    }
-    return min(0.95, elapsed / max(run.estimate, 1)) * 0.25
-  }
-
-  private func stageTitle(_ run: LiveRun) -> String {
+  private var status: String {
     switch run.update.stage {
-    case "text encoder": "Reading\nthe prompt"
-    case "image encoder": "Reading\nthe photo"
-    case "reference": "Studying\nthe photo"
-    case "decode": "Finishing"
-    case "sampling": "Starting"
-    default: "Loading"
+    case "sampling" where run.update.steps > 0: "step \(run.update.step)/\(run.update.steps)"
+    case "text encoder": "reading the prompt"
+    case "image encoder": "reading the photo"
+    case "reference": "studying the photo"
+    case "decode": "finishing"
+    case "sampling": "starting"
+    default: "loading"
     }
+  }
+
+  private func fraction(_ elapsed: Double) -> Double {
+    min(0.98, elapsed / max(run.estimate, 1))
   }
 
   private func clock(_ seconds: Double) -> String {
     let s = Int(seconds.rounded())
     return String(format: "%d:%02d", s / 60, s % 60)
+  }
+}
+
+private struct ProgressBar: View {
+  var fraction: Double
+  var accent: Accent
+  var body: some View {
+    GeometryReader { geo in
+      ZStack(alignment: .leading) {
+        Capsule().fill(.black.opacity(0.35))
+        Capsule().fill(accent.horizontal)
+          .frame(width: max(6, geo.size.width * fraction))
+          .shadow(color: accent.glow.opacity(0.6), radius: 4)
+      }
+    }
+    .frame(height: 4)
+    .animation(.linear(duration: 1), value: fraction)
   }
 }

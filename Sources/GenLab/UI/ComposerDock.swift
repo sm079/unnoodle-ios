@@ -11,7 +11,7 @@ struct ComposerDock: View {
   @FocusState private var focused: Bool
 
   enum DockSheet: String, Identifiable {
-    case model, shape, advanced
+    case model, shape, seed, advanced
     var id: String { rawValue }
   }
 
@@ -36,6 +36,7 @@ struct ComposerDock: View {
         switch sheet {
         case .model: ModelSheet(studio: studio)
         case .shape: ShapeSheet(studio: studio)
+        case .seed: SeedSheet(studio: studio)
         case .advanced: AdvancedView(store: studio.settings, kind: studio.kind)
         }
       }
@@ -161,6 +162,10 @@ struct ComposerDock: View {
       Button { sheet = .shape } label: { ChipLabel(symbol: "rectangle", title: "\(s.size)") }
         .buttonStyle(.plain)
     }
+    Button { sheet = .seed } label: {
+      ChipLabel(symbol: "dice", title: s.randomSeed ? "Random" : "\(s.sampler.seed)", on: !s.randomSeed)
+    }
+    .buttonStyle(.plain)
     Button { sheet = .advanced } label: { ChipLabel(symbol: "slider.horizontal.3") }
       .buttonStyle(.plain)
   }
@@ -222,6 +227,69 @@ struct MaskPreview: View {
       MaskDrawing.draw(mask, in: &context, size: size, color: accent.solid.opacity(0.55))
     }
     .allowsHitTesting(false)
+  }
+}
+
+// MARK: - Seed sheet
+
+/// Random seed each run, or a fixed one: typed, rolled, or the last run's.
+struct SeedSheet: View {
+  @Bindable var studio: Studio
+  @Environment(Appearance.self) private var appearance
+
+  var body: some View {
+    let kind = studio.kind
+    let s = studio.settings[kind]
+    VStack(spacing: 6) {
+      sheetHeader(symbol: "dice", label: "Seed", value: s.randomSeed ? "New each run" : "Fixed")
+      VStack(spacing: 0) {
+        Toggle(isOn: Binding(get: { s.randomSeed }, set: { studio.settings[kind].randomSeed = $0 })) {
+          Text("new seed each run").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
+        }
+        .toggleStyle(AccentToggleStyle(accent: appearance.accent))
+        .frame(minHeight: 50)
+        Rectangle().fill(Palette.line).frame(height: 1)
+        HStack {
+          Text("seed").font(.geistMono(12.5)).foregroundStyle(Palette.muted)
+          Spacer()
+          TextField(
+            "seed",
+            value: Binding(
+              get: { s.sampler.seed },
+              set: {
+                studio.settings[kind].sampler.seed = $0
+                studio.settings[kind].randomSeed = false
+              }),
+            format: IntegerFormatStyle<UInt64>().grouping(.never)
+          )
+          .keyboardType(.numberPad)
+          .multilineTextAlignment(.trailing)
+          .font(.geistMono(17, .semibold))
+          .foregroundStyle(s.randomSeed ? Palette.dim : Palette.fg)
+        }
+        .frame(minHeight: 50)
+      }
+      .padding(.horizontal, 14)
+      .panel()
+      HStack(spacing: 6) {
+        Button {
+          studio.settings[kind].sampler.seed = .random(in: 0..<1_000_000)
+          studio.settings[kind].randomSeed = false
+        } label: { ChipLabel(symbol: "dice", title: "Roll") }
+        if let last = studio.lastSeed {
+          Button {
+            studio.settings[kind].sampler.seed = last
+            studio.settings[kind].randomSeed = false
+          } label: { ChipLabel(symbol: "arrow.uturn.backward", title: "Last run", detail: "\(last)") }
+        }
+        Spacer()
+      }
+      .buttonStyle(.plain)
+      .padding(.top, 4)
+      Spacer(minLength: 0)
+    }
+    .padding(8)
+    .presentationDetents([.height(280)])
   }
 }
 

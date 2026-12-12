@@ -130,7 +130,12 @@ struct LiveRun {
   var started = Date()
   var estimate: Double
   var seed: UInt64
+  /// For edits, the photo, shown blurred until the first preview arrives.
   var preview: UIImage?
+  /// Output width over height.
+  var aspect: CGFloat = 1
+  /// The latest cheap preview from the sampler.
+  var latest: UIImage?
   var update = RunProgress.Update()
   var cancelling = false
 }
@@ -239,10 +244,18 @@ final class Studio {
     let engine = settings.engine
     let progress = RunProgress()
     self.progress = progress
+    let aspect: CGFloat =
+      mode == .create
+      ? CGFloat(runSettings.width) / CGFloat(max(runSettings.height, 1))
+      : (photo.map { $0.size.width / max($0.size.height, 1) } ?? 1)
     run = LiveRun(
       mode: mode, kind: kind, estimate: estimate, seed: runSettings.sampler.seed,
-      preview: mode == .create ? nil : photo)
+      preview: mode == .create ? nil : photo, aspect: aspect)
     progress.onUpdate = { update in Task { @MainActor [weak self] in self?.run?.update = update } }
+    progress.onPreview = { image in
+      let ui = UIImage(cgImage: image)
+      Task { @MainActor [weak self] in self?.run?.latest = ui }
+    }
     UIApplication.shared.isIdleTimerDisabled = true
 
     Task.detached(priority: .userInitiated) {
@@ -300,6 +313,13 @@ final class Studio {
   func cancel() {
     progress?.cancel()
     run?.cancelling = true
+  }
+
+  // MARK: Seed
+
+  /// The seed the last run of this workflow used.
+  var lastSeed: UInt64? {
+    history.records.first { $0.kind == kind }?.settings?.sampler.seed
   }
 
   // MARK: Result actions
