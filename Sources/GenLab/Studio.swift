@@ -158,6 +158,9 @@ final class Studio {
   /// Model sync and missing-file messages.
   var notice: String?
   private var syncing = false
+  /// Required model files not on the phone, per model.
+  private(set) var missingMOSS = MOSSPipeline.missingFiles()
+  private(set) var missingAnima = AnimaPipeline.missingFiles()
 
   var kind: WorkflowKind {
     switch mode {
@@ -188,6 +191,7 @@ final class Studio {
 
   /// Why the button can't run now, or nil.
   var blocker: String? {
+    if kind == .anima ? !missingAnima.isEmpty : !missingMOSS.isEmpty { return "model files missing" }
     if prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "write a prompt" }
     if mode != .create, photo == nil { return "add a photo" }
     if mode == .paint, mask.isEmpty { return "mark an area" }
@@ -348,13 +352,16 @@ final class Studio {
         }
       }
       let missing = MOSSPipeline.missingFiles()
+      let missingAnima = AnimaPipeline.missingFiles()
       await MainActor.run {
         self.syncing = false
+        self.missingMOSS = missing
+        self.missingAnima = missingAnima
         if !missing.isEmpty {
           self.notice =
             ModelSync.hasFolder
-            ? "Missing model files: \(missing.joined(separator: ", "))"
-            : "Link the share folder once: ⋯ › Diagnostics › Import › Choose share folder…"
+            ? "Missing: \(missing.joined(separator: ", ")). Tap to sync again."
+            : "No models yet. Tap to link the share folder."
         } else {
           self.notice = nil
         }

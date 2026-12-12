@@ -6,32 +6,56 @@ struct HomeView: View {
   @State private var studio = Studio()
   @Environment(Appearance.self) private var appearance
   @State private var showingDiagnostics = false
+  @State private var linkingFolder = false
   @State private var opened: HistoryRecord?
+  @State private var dockHeight: CGFloat = 0
 
   var body: some View {
     NavigationStack {
-      ScrollView {
-        LibraryView(studio: studio, open: { opened = $0 })
-          .padding(.horizontal, 8)
-          .padding(.top, 4)
-          .padding(.bottom, 12)
-      }
-      .scrollDismissesKeyboard(.interactively)
-      .background(Palette.screen.ignoresSafeArea())
-      .safeAreaInset(edge: .top, spacing: 0) {
-        TopBar(studio: studio, showDiagnostics: { showingDiagnostics = true })
-          .padding(.horizontal, 8)
-          .padding(.bottom, 6)
-          .background(Palette.screen.opacity(0.92).ignoresSafeArea(edges: .top))
-      }
-      .safeAreaInset(edge: .bottom, spacing: 0) {
+      ZStack(alignment: .bottom) {
+        ScrollView {
+          LibraryView(studio: studio, open: { opened = $0 }, linkFolder: { linkingFolder = true })
+            .padding(.horizontal, 8)
+            .padding(.top, 4)
+            .padding(.bottom, 12)
+        }
+        .scrollDismissesKeyboard(.interactively)
+        .contentMargins(.bottom, max(0, dockHeight - 12), for: .scrollContent)
+        .safeAreaInset(edge: .top, spacing: 0) {
+          TopBar(studio: studio, showDiagnostics: { showingDiagnostics = true }, linkFolder: { linkingFolder = true })
+            .padding(.horizontal, 8)
+            .padding(.bottom, 6)
+            .background(Palette.screen.opacity(0.92).ignoresSafeArea(edges: .top))
+        }
+        // The dock floats 22 pt from the bottom edge, just above the home indicator.
         ComposerDock(studio: studio)
           .padding(.horizontal, 8)
-          .padding(.bottom, 8)
+          .padding(.bottom, 22)
+          .background {
+            GeometryReader { geo in
+              Color.clear
+                .onAppear { dockHeight = geo.size.height }
+                .onChange(of: geo.size.height) { _, h in dockHeight = h }
+            }
+          }
+          .ignoresSafeArea(.container, edges: .bottom)
       }
+      .background(Palette.screen.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
       .navigationDestination(isPresented: $showingDiagnostics) {
-        DiagnosticsView().preferredColorScheme(.dark)
+        DiagnosticsView()
+          .toolbar(.visible, for: .navigationBar)
+          .preferredColorScheme(.dark)
+      }
+      .fileImporter(isPresented: $linkingFolder, allowedContentTypes: [.folder]) { result in
+        if case .success(let folder) = result {
+          do {
+            try ModelSync.remember(folder: folder)
+            studio.syncModels()
+          } catch {
+            studio.notice = "Could not link that folder: \(error.localizedDescription)"
+          }
+        }
       }
       .fullScreenCover(item: $opened) { record in
         ResultView(studio: studio, start: record)
@@ -48,12 +72,13 @@ struct HomeView: View {
 private struct TopBar: View {
   @Bindable var studio: Studio
   var showDiagnostics: () -> Void
+  var linkFolder: () -> Void
   @Environment(Appearance.self) private var appearance
 
   var body: some View {
     @Bindable var appearance = appearance
     HStack(spacing: 6) {
-      HeaderPill(symbol: "flask", label: "GenLab", value: "Library")
+      HeaderPill(symbol: "flask", label: "unnoodle", value: "Library")
       Menu {
         Picker("Show", selection: $studio.filter) {
           ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
@@ -64,6 +89,11 @@ private struct TopBar: View {
           tint: studio.filter == .all ? Palette.fg : appearance.accent.solid)
       }
       Menu {
+        Section("Models") {
+          Button("Link share folder…", systemImage: "folder.badge.plus", action: linkFolder)
+          Button("Sync models now", systemImage: "arrow.triangle.2.circlepath") { studio.syncModels() }
+            .disabled(!ModelSync.hasFolder)
+        }
         Button("Diagnostics", systemImage: "stethoscope", action: showDiagnostics)
         if let log = studio.lastLog {
           ShareLink(item: log) { Label("Export last log", systemImage: "doc.text") }
@@ -87,6 +117,7 @@ private struct TopBar: View {
 private struct LibraryView: View {
   @Bindable var studio: Studio
   var open: (HistoryRecord) -> Void
+  var linkFolder: () -> Void
   @Environment(Appearance.self) private var appearance
 
   private var days: [(date: Date, records: [HistoryRecord])] {
@@ -107,7 +138,12 @@ private struct LibraryView: View {
   var body: some View {
     VStack(spacing: 8) {
       if let notice = studio.notice {
-        HeaderPill(symbol: "externaldrive", label: "Models", value: notice)
+        Button {
+          if ModelSync.hasFolder { studio.syncModels() } else { linkFolder() }
+        } label: {
+          HeaderPill(symbol: "externaldrive", label: "Models", value: notice)
+        }
+        .buttonStyle(.plain)
       }
       if studio.run != nil {
         LiveRunCard(studio: studio)
