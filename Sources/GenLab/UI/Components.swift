@@ -1,0 +1,327 @@
+import SwiftUI
+
+// MARK: - Surfaces
+
+extension View {
+  /// The outer surface: shell colour, hairline border, 6 pt padding.
+  func shell(radius: CGFloat = Radius.shell, padding: CGFloat = 6) -> some View {
+    self.padding(padding)
+      .background(Palette.shell, in: .rounded(radius))
+      .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(Palette.line))
+      .shadow(color: .black.opacity(0.5), radius: 20, y: 12)
+  }
+
+  /// A raised panel inside a shell.
+  func panel(radius: CGFloat = Radius.panel, outline: Color = Palette.line) -> some View {
+    self.background(Palette.panel, in: .rounded(radius))
+      .overlay(RoundedRectangle(cornerRadius: radius, style: .continuous).strokeBorder(outline))
+  }
+}
+
+// MARK: - Small parts
+
+/// A rounded square holding an icon, lit from the top left.
+struct IconTile: View {
+  let symbol: String
+  var small = false
+  var body: some View {
+    let side: CGFloat = small ? 30 : 38
+    Image(systemName: symbol)
+      .font(.system(size: small ? 13 : 16, weight: .semibold))
+      .foregroundStyle(Palette.fg)
+      .frame(width: side, height: side)
+      .background {
+        RoundedRectangle(cornerRadius: small ? 10 : Radius.inner, style: .continuous)
+          .fill(Palette.chip)
+          .overlay(
+            RadialGradient(
+              colors: [.white.opacity(0.2), .clear], center: UnitPoint(x: 0.25, y: 0.08), startRadius: 0,
+              endRadius: side * 0.7)
+          )
+          .clipShape(.rounded(small ? 10 : Radius.inner))
+          .shadow(color: .black.opacity(0.35), radius: 3, y: 2)
+      }
+      .overlay(
+        RoundedRectangle(cornerRadius: small ? 10 : Radius.inner, style: .continuous)
+          .strokeBorder(LinearGradient(colors: [.white.opacity(0.14), .white.opacity(0.03)], startPoint: .top, endPoint: .bottom))
+      )
+  }
+}
+
+/// A small mono label over a bold value.
+struct LabelValue: View {
+  let label: String
+  let value: String
+  var mono = false
+  var body: some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(label).font(.geistMono(10.5)).foregroundStyle(Palette.muted)
+      Text(value).font(mono ? .geistMono(14, .semibold) : .geist(14, .semibold)).foregroundStyle(Palette.fg)
+        .lineLimit(1)
+    }
+  }
+}
+
+/// Icon tile, label and value in a rounded panel: headers and context.
+struct HeaderPill<Trailing: View>: View {
+  let symbol: String
+  let label: String
+  let value: String
+  var outline: Color = Palette.line
+  @ViewBuilder var trailing: Trailing
+
+  var body: some View {
+    HStack(spacing: 10) {
+      IconTile(symbol: symbol)
+      LabelValue(label: label, value: value)
+      Spacer(minLength: 0)
+      trailing
+    }
+    .padding(6)
+    .padding(.trailing, 8)
+    .panel(outline: outline)
+  }
+}
+
+extension HeaderPill where Trailing == EmptyView {
+  init(symbol: String, label: String, value: String, outline: Color = Palette.line) {
+    self.init(symbol: symbol, label: label, value: value, outline: outline) { EmptyView() }
+  }
+}
+
+/// A 52 pt square icon button beside a header pill.
+struct SquareIcon: View {
+  let symbol: String
+  var tint: Color = Palette.fg
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.system(size: 17, weight: .semibold))
+      .foregroundStyle(tint)
+      .frame(width: 52, height: 52)
+      .panel()
+      .contentShape(.rounded(Radius.panel))
+  }
+}
+
+/// A chip in the composer: icon, title, optional detail.
+struct ChipLabel: View {
+  var symbol: String?
+  var title: String?
+  var detail: String?
+  var on = false
+  @Environment(Appearance.self) private var appearance
+
+  var body: some View {
+    HStack(spacing: 7) {
+      if let symbol { Image(systemName: symbol).font(.system(size: 14, weight: .semibold)) }
+      if let title { Text(title).font(.geist(13, .semibold)) }
+      if let detail { Text(detail).font(.geist(13, .medium)).foregroundStyle(Palette.muted) }
+    }
+    .foregroundStyle(on ? appearance.accent.solid : Palette.fg)
+    .padding(.horizontal, title == nil ? 0 : 12)
+    .frame(minWidth: 36, minHeight: 36)
+    .background(on ? appearance.accent.tint : Palette.chip, in: .rounded(Radius.chip))
+    .overlay {
+      if on { RoundedRectangle(cornerRadius: Radius.chip, style: .continuous).strokeBorder(appearance.accent.line) }
+    }
+    .contentShape(.rounded(Radius.chip))
+  }
+}
+
+/// Mono text in a small rounded tag.
+struct Tag: View {
+  let text: String
+  var strong: String?
+  var body: some View {
+    HStack(spacing: 3) {
+      if let strong { Text(strong).foregroundStyle(Palette.fg).fontWeight(.semibold) }
+      Text(text)
+    }
+    .font(.geistMono(10.5))
+    .foregroundStyle(Palette.muted)
+    .padding(.horizontal, 7)
+    .padding(.vertical, 4)
+    .background(Palette.chip, in: .rounded(Radius.tag))
+  }
+}
+
+// MARK: - Segmented
+
+/// Segments with a raised indicator; icon over title, or title only.
+struct SegmentBar<Value: Hashable>: View {
+  struct Item {
+    let value: Value
+    let title: String
+    var symbol: String?
+  }
+  let items: [Item]
+  @Binding var selection: Value
+  var height: CGFloat = 46
+  var disabled: Set<Value> = []
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(items, id: \.value) { item in
+        let on = item.value == selection
+        Button {
+          withAnimation(.spring(response: 0.4, dampingFraction: 0.75)) { selection = item.value }
+        } label: {
+          VStack(spacing: 3) {
+            if let symbol = item.symbol { Image(systemName: symbol).font(.system(size: 15, weight: .semibold)) }
+            Text(item.title).font(item.symbol == nil ? .geist(13, .semibold) : .geist(10.5, .semibold))
+          }
+          .foregroundStyle(on ? Palette.fg : Palette.muted)
+          .frame(maxWidth: .infinity, minHeight: height)
+          .frame(minWidth: 52)
+          .background {
+            if on {
+              RoundedRectangle(cornerRadius: height > 40 ? Radius.panel - 4 : 10, style: .continuous)
+                .fill(Palette.chipHi)
+                .shadow(color: .black.opacity(0.5), radius: 5, y: 4)
+                .overlay(alignment: .top) {
+                  RoundedRectangle(cornerRadius: height > 40 ? Radius.panel - 4 : 10, style: .continuous)
+                    .strokeBorder(LinearGradient(colors: [.white.opacity(0.08), .clear], startPoint: .top, endPoint: .center))
+                }
+            }
+          }
+          .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled.contains(item.value))
+        .opacity(disabled.contains(item.value) ? 0.4 : 1)
+      }
+    }
+    .padding(3)
+    .panel(radius: height > 40 ? Radius.panel : 14)
+  }
+}
+
+// MARK: - The raised button
+
+/// The accent button: shaded fill, a bottom edge it presses into, a glow, a passing sheen.
+struct RaisedButtonStyle: ButtonStyle {
+  var accent: Accent
+  var dark = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    let pressed = configuration.isPressed
+    let shape = RoundedRectangle(cornerRadius: Radius.panel, style: .continuous)
+    configuration.label
+      .foregroundStyle(dark ? Palette.fg : accent.ink)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background {
+        ZStack {
+          if dark {
+            shape.fill(LinearGradient(colors: [Palette.chipHi, Palette.chip], startPoint: .top, endPoint: .bottom))
+          } else {
+            shape.fill(accent.gradient)
+            Sheen().clipShape(shape)
+          }
+          shape.strokeBorder(
+            LinearGradient(
+              colors: [.white.opacity(dark ? 0.1 : 0.55), .clear, .black.opacity(0.08)], startPoint: .top,
+              endPoint: .bottom), lineWidth: 1)
+        }
+      }
+      .background(shape.fill(dark ? Color(hex: 0x151517) : accent.edge).offset(y: pressed ? 1 : 4))
+      .shadow(color: dark ? .black.opacity(0.5) : accent.glow, radius: 15, y: 10)
+      .offset(y: pressed ? 3 : 0)
+      .padding(.bottom, 4)
+      .animation(.spring(response: 0.3, dampingFraction: 0.55), value: pressed)
+  }
+}
+
+/// A light band crossing the button every few seconds.
+private struct Sheen: View {
+  var body: some View {
+    TimelineView(.animation) { context in
+      GeometryReader { geo in
+        let period = 6.5
+        let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
+        let phase = min(1, t / 0.18)
+        LinearGradient(
+          colors: [.clear, .white.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing
+        )
+        .frame(width: geo.size.width * 0.35)
+        .rotationEffect(.degrees(12))
+        .offset(x: -geo.size.width * 0.4 + phase * geo.size.width * 1.2)
+        .opacity(t < 0.18 ? 1 : 0)
+      }
+    }
+    .allowsHitTesting(false)
+  }
+}
+
+// MARK: - Controls
+
+/// A switch filled with the accent when on.
+struct AccentToggleStyle: ToggleStyle {
+  var accent: Accent
+  func makeBody(configuration: Configuration) -> some View {
+    Button {
+      withAnimation(.spring(response: 0.35, dampingFraction: 0.7)) { configuration.isOn.toggle() }
+    } label: {
+      HStack {
+        configuration.label
+        Spacer(minLength: 8)
+        Capsule()
+          .fill(configuration.isOn ? AnyShapeStyle(accent.gradient) : AnyShapeStyle(Palette.chipHi))
+          .frame(width: 46, height: 28)
+          .overlay(alignment: configuration.isOn ? .trailing : .leading) {
+            Circle().fill(.white).frame(width: 22, height: 22).padding(3).shadow(color: .black.opacity(0.3), radius: 2, y: 1)
+          }
+          .shadow(color: configuration.isOn ? accent.glow : .clear, radius: 8)
+      }
+    }
+    .buttonStyle(.plain)
+  }
+}
+
+/// − value + in a chip.
+struct StepperChip<Value: Strideable & Comparable>: View where Value.Stride: SignedNumeric {
+  @Binding var value: Value
+  let range: ClosedRange<Value>
+  let step: Value.Stride
+  let format: (Value) -> String
+
+  var body: some View {
+    HStack(spacing: 2) {
+      button("minus", enabled: value > range.lowerBound) { value = max(range.lowerBound, value.advanced(by: -step)) }
+      Text(format(value)).font(.geistMono(14, .semibold)).foregroundStyle(Palette.fg).frame(minWidth: 38)
+      button("plus", enabled: value < range.upperBound) { value = min(range.upperBound, value.advanced(by: step)) }
+    }
+    .padding(2)
+    .background(Palette.chip, in: .rounded(Radius.chip))
+  }
+
+  private func button(_ symbol: String, enabled: Bool, action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      Image(systemName: symbol).font(.system(size: 12, weight: .bold))
+        .frame(width: 30, height: 30)
+        .contentShape(.rect)
+    }
+    .buttonStyle(.plain)
+    .foregroundStyle(enabled ? Palette.fg : Palette.dim)
+    .disabled(!enabled)
+  }
+}
+
+/// Step progress: a glowing accent arc.
+struct ProgressRing: View {
+  var fraction: Double
+  var accent: Accent
+  var body: some View {
+    ZStack {
+      Circle().stroke(.white.opacity(0.08), lineWidth: 12)
+      Circle().trim(from: 0, to: max(0.001, fraction))
+        .stroke(accent.solid.opacity(0.6), style: StrokeStyle(lineWidth: 12, lineCap: .round))
+        .blur(radius: 6)
+      Circle().trim(from: 0, to: max(0.001, fraction))
+        .stroke(
+          AngularGradient(stops: accent.stops, center: .center, startAngle: .degrees(0), endAngle: .degrees(360 * max(fraction, 0.01))),
+          style: StrokeStyle(lineWidth: 12, lineCap: .round))
+    }
+    .rotationEffect(.degrees(-90))
+    .animation(.spring(response: 0.6, dampingFraction: 0.8), value: fraction)
+  }
+}

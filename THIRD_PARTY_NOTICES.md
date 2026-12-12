@@ -1,5 +1,12 @@
 # Third-party notices
 
+## Geist and Geist Mono
+
+`Sources/GenLab/Resources/Fonts/Geist.ttf` and `GeistMono.ttf` are the Geist fonts
+(https://github.com/vercel/geist-font), Copyright 2024 The Geist Project Authors, licensed
+under the SIL Open Font License 1.1. The full license is in
+`Sources/GenLab/Resources/Fonts/OFL.txt`.
+
 ## swift-diffusion
 
 `Sources/GenLab/Text/Qwen35TextEncoder.swift` and `Sources/GenLab/Image/VAEDecoder.swift`

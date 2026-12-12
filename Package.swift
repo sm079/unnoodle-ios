@@ -25,7 +25,7 @@ let package = Package(
       dependencies: [
         .product(name: "NNC", package: "s4nnc")
       ],
-      resources: [.copy("Resources/EditExamples")],
+      resources: [.copy("Resources/EditExamples"), .copy("Resources/Fonts")],
       swiftSettings: [.swiftLanguageMode(.v5)]
     )
   ]
