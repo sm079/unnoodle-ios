@@ -168,7 +168,9 @@ enum AnimaPipeline {
         graph.variable(animaTimeSinusoid(schedule[0]).toGPU(0)), contextVariable, rotary,
       ].map { $0 as DynamicGraph_Any })
       try store.read("anima_dit", model: model, strict: true, codec: streamed)
+      RunProgress.current?.stage("sampling")
       for step in 0..<steps {
+        try RunProgress.current?.checkCancelled()
         let t0 = Date()
         let sigma = schedule[step]
         let out = model(
@@ -177,6 +179,7 @@ enum AnimaPipeline {
         )[0].as(of: Float16.self).rawValue.toCPU()
         let v = unpatchify(out, height: h, width: w)
         Sampling.step(&x, velocity: v, from: sigma, to: schedule[step + 1], sampler: settings.sampler)
+        RunProgress.current?.step(step + 1, of: steps)
         log("step \(step + 1)/\(steps): " + String(format: "%.1f s", Date().timeIntervalSince(t0)))
       }
     }

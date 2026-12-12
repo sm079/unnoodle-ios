@@ -179,6 +179,7 @@ enum MOSSPipeline {
           // The reference's keys and values for every block, computed once at t = 0.
           var referenceKV: [DynamicGraph.AnyTensor] = []
           if let reference {
+            RunProgress.current?.stage("reference")
             let t0 = Date()
             referenceKV = try autoreleasepool {
               let tokens = reference.gridHeight * reference.gridWidth
@@ -246,7 +247,9 @@ enum MOSSPipeline {
           try store.read("dit", model: model, strict: lora == nil, codec: ModelFiles.ditWeights.codec)
           loadLoRA(model)
           if reference != nil { log("sampling: model ready, footprint \(DeviceInfo.footprintMB()) MB") }
+          RunProgress.current?.stage("sampling")
           for step in 0..<(sigmas.count - 1) {
+            try RunProgress.current?.checkCancelled()
             let t0 = Date()
             // Each step reads every block's weights again, front to back.
             warmer?.start()
@@ -256,6 +259,7 @@ enum MOSSPipeline {
               .as(of: Float16.self).rawValue.toCPU()
             if reference != nil { log("velocity step \(step + 1): " + Parity.stats(velocity)) }
             Sampling.step(&x, velocity: velocity, from: sigmas[step], to: sigmas[step + 1], sampler: settings.sampler)
+            RunProgress.current?.step(step + 1, of: sigmas.count - 1)
             log(
               "step \(step + 1)/\(sigmas.count - 1): "
                 + String(format: "%.1f s", Date().timeIntervalSince(t0)))

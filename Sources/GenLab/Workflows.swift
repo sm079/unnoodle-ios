@@ -76,7 +76,7 @@ enum Workflows {
   /// finished image; the model never sees the region's original pixels.
   struct Repaint {
     var image: CGImage
-    var region: CGRect
+    var region: RegionMask
     var prompt: String
     var size = 768
     var sampler = MOSSPipeline.defaultSampler
@@ -118,6 +118,7 @@ enum Workflows {
       }
       let h = w.height / 8
       let wl = w.width / 8
+      RunProgress.current?.stage("text encoder")
       let t = Date()
       let (qwen, t5) = try AnimaPipeline.tokenize(w.prompt)
       let hidden = try autoreleasepool { try AnimaPipeline.encodeText(qwen) }
@@ -195,7 +196,7 @@ enum Workflows {
     let output = ImageOps.dimensions(width: image.width, height: image.height, area: Double(w.size * w.size))
     let gridHeight = output.height / 16
     let gridWidth = output.width / 16
-    let canvas = try ImageOps.repaintCanvas(image, region: region, width: output.width, height: output.height)
+    let canvas = try ImageOps.repaintCanvas(image, mask: region, width: output.width, height: output.height)
     // As the AnyPaint node: scaled, rounded, then floored to multiples of 16.
     let scale = min(1, Double(w.referenceMaxSide) / Double(max(output.width, output.height)))
     let referenceWidth = max(16, Int((Double(output.width) * scale).rounded()) / 16 * 16)
@@ -203,10 +204,12 @@ enum Workflows {
     log("paint: \(w.prompt)")
     log(
       "input \(image.width)x\(image.height), output \(output.width)x\(output.height), reference \(referenceWidth)x\(referenceHeight), "
-        + String(format: "region %.2f,%.2f to %.2f,%.2f, ", region.minX, region.minY, region.maxX, region.maxY)
+        + region.summary + ", "
         + w.sampler.summary)
     logLoRAs(w.loras, log: log)
     let context = try timed("text encoder", log) { try MOSSPipeline.encode(prompt: w.prompt, log: log) }
+    try RunProgress.current?.checkCancelled()
+    RunProgress.current?.stage("image encoder")
     let t = Date()
     let sourceLatents = try autoreleasepool {
       try MOSSPipeline.encodeImage(canvas.source, width: output.width, height: output.height)
@@ -214,7 +217,7 @@ enum Workflows {
     let reference = try autoreleasepool {
       try MOSSPipeline.encodeImage(canvas.condition, width: referenceWidth, height: referenceHeight)
     }
-    let mask = ImageOps.keepMask(region: region, gridHeight: gridHeight, gridWidth: gridWidth)
+    let mask = ImageOps.keepMask(mask: region, gridHeight: gridHeight, gridWidth: gridWidth)
     log(
       String(format: "image encoder: %.1f s, ", Date().timeIntervalSince(t))
         + "\(mask.filter { !$0 }.count) of \(mask.count) cells regenerated")
@@ -248,6 +251,8 @@ enum Workflows {
 
   /// Runs a stage in its own autorelease pool and logs how long it took.
   private static func timed<T>(_ label: String, _ log: (String) -> Void, _ body: () throws -> T) throws -> T {
+    try RunProgress.current?.checkCancelled()
+    RunProgress.current?.stage(label)
     let t = Date()
     let value = try autoreleasepool { try body() }
     log(String(format: "\(label): %.1f s", Date().timeIntervalSince(t)))
@@ -311,7 +316,7 @@ struct RunSettings: Codable, Equatable {
         sampler: w.sampler, loras: w.loras, referenceMaxSide: w.referenceMaxSide, feather: w.feather,
         holdOutsideRegion: w.holdOutsideRegion)
     case .repaint:
-      let w = Workflows.Repaint(image: placeholder, region: .zero, prompt: "")
+      let w = Workflows.Repaint(image: placeholder, region: RegionMask(rect: .zero), prompt: "")
       return RunSettings(sampler: w.sampler, loras: w.loras, referenceMaxSide: w.referenceMaxSide)
     }
   }
@@ -362,7 +367,7 @@ extension Workflows.InstructionEdit {
 }
 
 extension Workflows.Repaint {
-  init(image: CGImage, region: CGRect, prompt: String, settings s: RunSettings) {
+  init(image: CGImage, region: RegionMask, prompt: String, settings s: RunSettings) {
     self.init(image: image, region: region, prompt: prompt, size: s.size, sampler: s.sampler, loras: s.loras)
     referenceMaxSide = s.referenceMaxSide
   }
