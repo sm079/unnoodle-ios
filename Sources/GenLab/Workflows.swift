@@ -261,3 +261,109 @@ enum Workflows {
     return ImageResult(image: image, file: file, seconds: seconds)
   }
 }
+
+// MARK: - Settings the user can change
+
+/// The workflows the Generate screen can run; each keeps its own settings.
+enum WorkflowKind: String, CaseIterable, Codable, Identifiable {
+  case moss, anima, edit, repaint
+  var id: String { rawValue }
+
+  var title: String {
+    switch self {
+    case .moss: "MOSS text-to-image"
+    case .anima: "Anima text-to-image"
+    case .edit: "Instruction edit"
+    case .repaint: "Regional repaint"
+    }
+  }
+
+  var takesLoRAs: Bool { self != .anima }
+}
+
+/// Every setting of one workflow, as the Advanced sheet edits it. Fields a workflow does
+/// not use are ignored by it.
+struct RunSettings: Codable, Equatable {
+  var sampler: SamplerSettings
+  /// Pick a new seed before each run (the seed used is written back to `sampler.seed`).
+  var randomSeed = true
+  var loras: [LoRA]
+  /// Text-to-image output, multiples of 16.
+  var width = 768
+  var height = 768
+  /// Edits: output of about size x size pixels in the photo's aspect ratio.
+  var size = 768
+  /// Edits: the reference image's longest side, in pixels.
+  var referenceMaxSide = 512
+  /// Instruction edit with a region: soft edge when pasting the original back, in pixels.
+  var feather = 24.0
+  /// Instruction edit with a region: hold the latents outside it while sampling.
+  var holdOutsideRegion = false
+
+  static func defaults(for kind: WorkflowKind) -> RunSettings {
+    switch kind {
+    case .moss, .anima:
+      let model: ImageModel = kind == .moss ? .moss : .anima
+      return RunSettings(sampler: model.defaultSampler, loras: model.defaultLoRAs)
+    case .edit:
+      let w = Workflows.InstructionEdit(image: placeholder, prompt: "")
+      return RunSettings(
+        sampler: w.sampler, loras: w.loras, referenceMaxSide: w.referenceMaxSide, feather: w.feather,
+        holdOutsideRegion: w.holdOutsideRegion)
+    case .repaint:
+      let w = Workflows.Repaint(image: placeholder, region: .zero, prompt: "")
+      return RunSettings(sampler: w.sampler, loras: w.loras, referenceMaxSide: w.referenceMaxSide)
+    }
+  }
+
+  /// A 1x1 image, only to read a workflow's defaults.
+  private static let placeholder = try! ImageOps.makeImage([0, 0, 0, 255], width: 1, height: 1)
+}
+
+/// Engine choices; nil keeps the automatic choice.
+struct EngineChoices: Codable, Equatable {
+  var ditWeights: ModelFiles.DiTWeights?
+  var streamMode: Int32?
+  var neuralEngine: Bool?
+
+  /// Applies the choices for a run; `reset` restores the automatic ones afterwards, so
+  /// diagnostics keep their own.
+  func apply() {
+    ModelFiles.ditWeightsOverride = ditWeights
+    EngineSettings.streamOverride = streamMode.flatMap(EngineSettings.StreamMode.init(rawValue:))
+    EngineSettings.neuralEngineOverride = neuralEngine
+    EngineSettings.apply()
+  }
+
+  static func reset() {
+    ModelFiles.ditWeightsOverride = nil
+    EngineSettings.streamOverride = nil
+    EngineSettings.neuralEngineOverride = nil
+    EngineSettings.apply()
+  }
+}
+
+extension Workflows.TextToImage {
+  init(model: ImageModel, prompt: String, settings s: RunSettings) {
+    self.init(model: model, prompt: prompt, width: s.width, height: s.height)
+    sampler = s.sampler
+    loras = s.loras
+  }
+}
+
+extension Workflows.InstructionEdit {
+  init(image: CGImage, prompt: String, region: CGRect?, settings s: RunSettings) {
+    self.init(image: image, prompt: prompt, size: s.size, sampler: s.sampler, loras: s.loras)
+    referenceMaxSide = s.referenceMaxSide
+    self.region = region
+    feather = s.feather
+    holdOutsideRegion = s.holdOutsideRegion
+  }
+}
+
+extension Workflows.Repaint {
+  init(image: CGImage, region: CGRect, prompt: String, settings s: RunSettings) {
+    self.init(image: image, region: region, prompt: prompt, size: s.size, sampler: s.sampler, loras: s.loras)
+    referenceMaxSide = s.referenceMaxSide
+  }
+}

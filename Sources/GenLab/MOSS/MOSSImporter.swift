@@ -28,7 +28,7 @@ enum ModelFiles {
   static var mossStore: URL { directory.appendingPathComponent(DiTWeights.q8p.fileName) }
 
   /// How the DiT's block weights are stored, from tools/convert_moss.py.
-  enum DiTWeights: String, CaseIterable {
+  enum DiTWeights: String, CaseIterable, Codable {
     /// int8 rows with fp16 row scales: multiplied by int8 matmuls on the GPU.
     case i8x
     /// 8-bit palettized: decoded to fp16 before each matmul.
