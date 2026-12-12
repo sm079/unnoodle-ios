@@ -463,3 +463,22 @@ struct GroupOption: View {
     .contentShape(.rounded(9))
   }
 }
+
+// MARK: - Edge fade
+
+extension View {
+  /// A horizontal scroll row that runs past its container's padding and fades in and out
+  /// at both ends, so items never end on a hard cut.
+  func fadingRow(inset: CGFloat) -> some View {
+    self
+      .contentMargins(.horizontal, inset, for: .scrollContent)
+      .padding(.horizontal, -inset)
+      .mask(
+        HStack(spacing: 0) {
+          LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing).frame(width: max(inset, 14))
+          Color.black
+          LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 24)
+        }
+      )
+  }
+}

@@ -26,8 +26,6 @@ struct ResultView: View {
         }
       }
       .tabViewStyle(.page(indexDisplayMode: .never))
-      .padding(6)
-      .shell()
 
       if let record { dock(record) }
     }
@@ -132,10 +130,8 @@ struct ResultView: View {
         }
         Button { addingTag = true } label: { TagPill(text: "+ tag") }.buttonStyle(.plain)
       }
-      .padding(.horizontal, 6)
     }
-    .padding(.vertical, 8)
-    .panel()
+    .fadingRow(inset: 6)
   }
 
   private func stat(_ symbol: String, _ label: String, _ value: String) -> some View {
@@ -175,11 +171,18 @@ private struct FullImage: View {
   let record: HistoryRecord
   @State private var image: UIImage?
   var body: some View {
+    // The image itself is the rounded shape: no box around it.
     ZStack {
-      Palette.panel
-      if let image { Image(uiImage: image).resizable().scaledToFit() }
+      if let image {
+        Image(uiImage: image).resizable().scaledToFit()
+          .clipShape(.rounded(Radius.panel))
+          .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
+      } else {
+        RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(Palette.panel)
+          .aspectRatio(CGFloat(max(record.width, 1)) / CGFloat(max(record.height, 1)), contentMode: .fit)
+      }
     }
-    .clipShape(.rounded(Radius.panel))
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     .task(id: record.id) {
       let url = record.url
       image = await Task.detached(priority: .userInitiated) { Thumbnails.shared.image(url, maxPixels: 2048) }.value

@@ -67,14 +67,12 @@ struct ComposerDock: View {
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
       // One line of input groups that scrolls sideways, fading at the right edge.
+      // Runs to the text box's edges (past its padding) and fades softly at both ends, so
+      // scrolled chips never end on a hard cut.
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 6) { chips }
-          .padding(.trailing, 24)
       }
-      .scrollClipDisabled(false)
-      .mask(
-        LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
-      )
+      .fadingRow(inset: 10)
     }
     .padding(.horizontal, 10)
     .padding(.top, 12)
