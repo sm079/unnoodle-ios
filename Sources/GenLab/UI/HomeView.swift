@@ -229,12 +229,13 @@ private struct LibraryView: View {
 private struct RunSection: View {
   @Bindable var studio: Studio
   var body: some View {
-    if let run = studio.run {
-      LiveRunCard(run: run) { studio.cancel(run.job.id) }
-    }
-    // Newest queued on top, just under the running card.
+    // Newest first, like the gallery: jobs still to come on top (the latest queued first),
+    // then the one running, then the results.
     ForEach(Array(studio.queue.enumerated()).reversed(), id: \.element.id) { i, job in
       QueuedCard(job: job, position: i + 1) { studio.cancel(job.id) }
+    }
+    if let run = studio.run {
+      LiveRunCard(run: run) { studio.cancel(run.job.id) }
     }
     if let failure = studio.failure {
       FailureCard(message: failure, log: studio.lastLog) { studio.failure = nil }
