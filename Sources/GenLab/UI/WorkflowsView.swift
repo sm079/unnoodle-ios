@@ -41,10 +41,7 @@ struct WorkflowsView: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      HStack(spacing: 6) {
-        Button { dismiss() } label: { SquareIcon(symbol: "chevron.left") }.buttonStyle(.plain)
-        HeaderPill(symbol: "square.stack.3d.up", label: "unnoodle", value: "Workflows · \(library.all.count)")
-      }
+      PageHeader(title: "Workflows", subtitle: "\(library.all.count) workflow\(library.all.count == 1 ? "" : "s")") { dismiss() }
       SearchField(
         tokens: tokens, text: $text, placeholder: "Search workflows", color: tagColor,
         remove: { t in tokens.removeAll { $0 == t } }, focus: $searching)
@@ -160,21 +157,13 @@ struct WorkflowInfoView: View {
   var body: some View {
     let s = workflow.settings
     VStack(spacing: 8) {
-      HStack(spacing: 6) {
-        Button { dismiss() } label: { SquareIcon(symbol: "chevron.left") }.buttonStyle(.plain)
-        HStack(spacing: 10) {
-          WorkflowIcon(workflow: workflow, size: 38)
-          VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 4) {
-              ForEach(workflow.tags, id: \.self) { TagPill(text: $0, color: workflow.color(forTag: $0), small: true) }
-            }
-            Text(workflow.name).font(.geist(14, .semibold)).foregroundStyle(Palette.fg)
-          }
-          Spacer(minLength: 0)
-        }
-        .padding(6)
-        .panel()
+      PageHeader(title: workflow.name, subtitle: "v\(workflow.version ?? 1)") { dismiss() }
+      HStack(spacing: 8) {
+        WorkflowIcon(workflow: workflow, size: 30)
+        ForEach(workflow.tags, id: \.self) { TagPill(text: $0, color: workflow.color(forTag: $0)) }
+        Spacer()
       }
+      .padding(.horizontal, 4)
       ScrollView {
         VStack(spacing: 8) {
           section("doc.text", "From file", workflow.url?.lastPathComponent ?? "\(workflow.id).json") {

@@ -9,6 +9,8 @@ struct ComposerDock: View {
   @Bindable var studio: Studio
   var showWorkflows: () -> Void
   var linkFolder: () -> Void
+  /// Swipes the composer away to show only the gallery.
+  var hide: () -> Void = {}
   @Environment(Appearance.self) private var appearance
   @State private var photoItem: PhotosPickerItem?
   @State private var sheet: DockSheet?
@@ -22,6 +24,8 @@ struct ComposerDock: View {
 
   var body: some View {
     VStack(spacing: 6) {
+      // A grabber: swipe down to hide the composer.
+      Capsule().fill(Palette.chipHi).frame(width: 36, height: 4).padding(.top, 1).padding(.bottom, -2)
       composer
       HStack(spacing: 6) {
         Button(action: showWorkflows) { WorkflowChip(workflow: studio.workflow, missing: !studio.missingFiles.isEmpty) }
@@ -33,6 +37,14 @@ struct ComposerDock: View {
       .frame(height: 62)
     }
     .shell()
+    .gesture(
+      DragGesture(minimumDistance: 20).onEnded { value in
+        if value.translation.height > 50, abs(value.translation.width) < value.translation.height {
+          focused = false
+          hide()
+        }
+      }
+    )
     .onChange(of: photoItem) { _, item in load(item) }
     .sheet(item: $sheet) { sheet in
       Group {
@@ -64,6 +76,12 @@ struct ComposerDock: View {
         .tint(appearance.accent.solid)
         .lineLimit(1...5)
         .focused($focused)
+        .toolbar {
+          ToolbarItemGroup(placement: .keyboard) {
+            Spacer()
+            Button("Done") { focused = false }.font(.geist(15, .semibold))
+          }
+        }
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
       // One line of input groups that scrolls sideways, fading at the right edge.

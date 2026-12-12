@@ -49,14 +49,12 @@ struct MaskEditor: View {
 
   var body: some View {
     VStack(spacing: 8) {
-      HStack(spacing: 6) {
-        Button { dismiss() } label: { SquareIcon(symbol: "xmark") }.buttonStyle(.plain)
-        HeaderPill(symbol: "paintbrush.pointed", label: "Paint", value: "Mark the area")
+      PageHeader(title: "Mark the area", subtitle: "paint what should change", back: "xmark", action: { dismiss() }) {
         Button {
           mask = draft
           dismiss()
         } label: {
-          SquareIcon(symbol: "checkmark", tint: appearance.accent.solid)
+          GlassIcon(symbol: "checkmark", tint: appearance.accent.solid)
         }
         .buttonStyle(.plain)
       }

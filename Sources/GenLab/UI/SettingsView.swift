@@ -45,10 +45,7 @@ struct SettingsView: View {
     @Bindable var appearance = appearance
     @Bindable var store = studio.settings
     VStack(spacing: 8) {
-      HStack(spacing: 6) {
-        Button { dismiss() } label: { SquareIcon(symbol: "chevron.left") }.buttonStyle(.plain)
-        HeaderPill(symbol: "gearshape", label: "unnoodle", value: "Settings")
-      }
+      PageHeader(title: "Settings", subtitle: "unnoodle") { dismiss() }
       ScrollView {
         VStack(spacing: 8) {
           section("paintpalette", "Look", "Accent") {

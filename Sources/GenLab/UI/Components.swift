@@ -482,3 +482,81 @@ extension View {
       )
   }
 }
+
+// MARK: - Page header
+
+/// A round icon on glass, floating over content.
+struct GlassIcon: View {
+  let symbol: String
+  var tint: Color = Palette.fg
+  var body: some View {
+    Image(systemName: symbol)
+      .font(.system(size: 16, weight: .semibold))
+      .foregroundStyle(tint)
+      .frame(width: 44, height: 44)
+      .background(.ultraThinMaterial, in: .rounded(15))
+      .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.line2))
+      .environment(\.colorScheme, .dark)
+      .contentShape(.rounded(15))
+  }
+}
+
+/// A full page's top: a back (or close) button, then the title as part of the page,
+/// with an optional small line under it; no container. Trailing buttons on the right.
+struct PageHeader<Trailing: View>: View {
+  let title: String
+  var subtitle: String?
+  var back = "chevron.left"
+  var action: () -> Void
+  @ViewBuilder var trailing: Trailing
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      HStack {
+        Button(action: action) { GlassIcon(symbol: back) }.buttonStyle(.plain)
+        Spacer()
+        trailing
+      }
+      VStack(alignment: .leading, spacing: 3) {
+        Text(title).font(.geist(30, .bold)).tracking(-1.2).foregroundStyle(Palette.fg).lineLimit(1)
+        if let subtitle { Text(subtitle).font(.geistMono(11.5)).foregroundStyle(Palette.muted).lineLimit(1) }
+      }
+      .padding(.horizontal, 4)
+    }
+    .padding(.top, 2)
+    .padding(.bottom, 6)
+  }
+}
+
+extension PageHeader where Trailing == EmptyView {
+  init(title: String, subtitle: String? = nil, back: String = "chevron.left", action: @escaping () -> Void) {
+    self.init(title: title, subtitle: subtitle, back: back, action: action) { EmptyView() }
+  }
+}
+
+// MARK: - Marquee
+
+/// One line of text; when it doesn't fit, it drifts to show the rest and back.
+struct MarqueeText: View {
+  let text: String
+  var font: Font
+  @State private var textWidth: CGFloat = 0
+  @State private var boxWidth: CGFloat = 0
+  @State private var drift = false
+
+  var body: some View {
+    let overflow = max(0, textWidth - boxWidth)
+    Text(text).font(font).lineLimit(1).fixedSize()
+      .background(GeometryReader { g in Color.clear.onAppear { textWidth = g.size.width } })
+      .offset(x: drift ? -overflow : 0)
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .background(GeometryReader { g in Color.clear.onAppear { boxWidth = g.size.width } })
+      .clipped()
+      .onChange(of: overflow) { _, o in
+        drift = false
+        if o > 0 {
+          withAnimation(.easeInOut(duration: Double(o) / 18 + 1).delay(1.5).repeatForever(autoreverses: true)) { drift = true }
+        }
+      }
+  }
+}

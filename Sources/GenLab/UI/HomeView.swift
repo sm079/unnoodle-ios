@@ -11,6 +11,7 @@ struct HomeView: View {
   @State private var linkingFolder = false
   @State private var opened: HistoryRecord?
   @State private var searchOpen = false
+  @State private var composerHidden = false
   @State private var newProject = false
   @State private var projectName = ""
   @FocusState private var searchFocused: Bool
@@ -31,6 +32,8 @@ struct HomeView: View {
           .padding(.bottom, 24)
         }
         .scrollDismissesKeyboard(.interactively)
+        // Tapping the gallery puts the keyboard away.
+        .simultaneousGesture(TapGesture().onEnded { hideKeyboard() })
         // Fade out above the composer instead of ending on a hard line. An overlay, not a
         // mask: a mask makes the whole scrolling gallery render offscreen every frame.
         .overlay(alignment: .bottom) {
@@ -43,10 +46,23 @@ struct HomeView: View {
         }
         if !searchFocused {
           // The dock floats 22 pt from the bottom edge, just above the home indicator.
-          ComposerDock(studio: studio, showWorkflows: { showingWorkflows = true }, linkFolder: { linkingFolder = true })
-            .padding(.horizontal, 8)
-            .padding(.top, 4)
-            .padding(.bottom, 22)
+          // Swipe it down to see only the gallery; the pill brings it back.
+          Group {
+            if composerHidden {
+              Button { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { composerHidden = false } } label: {
+                ComposerPill(studio: studio)
+              }
+              .buttonStyle(.plain)
+            } else {
+              ComposerDock(
+                studio: studio, showWorkflows: { showingWorkflows = true }, linkFolder: { linkingFolder = true },
+                hide: { withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { composerHidden = true } })
+            }
+          }
+          .padding(.horizontal, 8)
+          .padding(.top, 4)
+          .padding(.bottom, 22)
+          .transition(.move(edge: .bottom).combined(with: .opacity))
         }
       }
       .ignoresSafeArea(.container, edges: .bottom)
@@ -185,21 +201,6 @@ struct HomeView: View {
   private func tokenColor(_ t: TagToken) -> Color? { Color(hexString: studio.tags.color(for: t)) }
 }
 
-/// A round icon on glass, floating over the gallery.
-private struct GlassIcon: View {
-  let symbol: String
-  var body: some View {
-    Image(systemName: symbol)
-      .font(.system(size: 16, weight: .semibold))
-      .foregroundStyle(Palette.fg)
-      .frame(width: 44, height: 44)
-      .background(.ultraThinMaterial, in: .rounded(15))
-      .overlay(RoundedRectangle(cornerRadius: 15, style: .continuous).strokeBorder(Palette.line2))
-      .environment(\.colorScheme, .dark)
-      .contentShape(.rounded(15))
-  }
-}
-
 // MARK: - Library
 
 private struct LibraryView: View {
@@ -231,7 +232,8 @@ private struct RunSection: View {
     if let run = studio.run {
       LiveRunCard(run: run) { studio.cancel(run.job.id) }
     }
-    ForEach(Array(studio.queue.enumerated()), id: \.element.id) { i, job in
+    // Newest queued on top, just under the running card.
+    ForEach(Array(studio.queue.enumerated()).reversed(), id: \.element.id) { i, job in
       QueuedCard(job: job, position: i + 1) { studio.cancel(job.id) }
     }
     if let failure = studio.failure {
@@ -347,10 +349,16 @@ private struct Thumb: View {
       .clipShape(.rounded(Radius.panel))
       .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
       .overlay(alignment: .bottomLeading) {
-        HStack(spacing: 4) {
-          OverlayTag(text: record.workflowTag)
-          if let seconds = record.seconds { OverlayTag(text: "\(Int(seconds.rounded())) s") }
+        // The workflow's name, one line; it drifts when it doesn't fit.
+        ViewThatFits(in: .horizontal) {
+          Text(record.workflowTag).font(.geist(10.5, .semibold)).lineLimit(1).fixedSize()
+          MarqueeText(text: record.workflowTag, font: .geist(10.5, .semibold))
         }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 7)
+        .padding(.vertical, 4)
+        .background(.ultraThinMaterial.opacity(0.9), in: .rounded(Radius.tag))
+        .environment(\.colorScheme, .dark)
         .padding(7)
       }
       .contentShape(.rounded(Radius.panel))
@@ -472,10 +480,10 @@ private struct LiveRunCard: View {
 
   @ViewBuilder private var picture: some View {
     if let latest = run.latest {
-      Image(uiImage: latest).resizable().interpolation(.medium).scaledToFill()
+      Image(uiImage: latest).resizable().interpolation(.medium).scaledToFit()
         .transition(.opacity)
     } else if let preview = run.preview {
-      Image(uiImage: preview).resizable().scaledToFill().blur(radius: 20).opacity(0.5)
+      Image(uiImage: preview).resizable().scaledToFit().blur(radius: 20).opacity(0.5)
     } else {
       // Static on purpose: continuous animation here competed with the model for the GPU.
       RadialGradient(colors: [appearance.accent.solid.opacity(0.2), Palette.panel], center: .center, startRadius: 10, endRadius: 300)
@@ -553,5 +561,32 @@ private struct ProgressBar: View {
     }
     .frame(height: 4)
     .animation(.linear(duration: 1), value: fraction)
+  }
+}
+
+/// Puts the keyboard away, whichever field has it.
+@MainActor func hideKeyboard() {
+  UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+}
+
+/// The composer when hidden: one line with the workflow and the start of the prompt.
+private struct ComposerPill: View {
+  @Bindable var studio: Studio
+  var body: some View {
+    HStack(spacing: 10) {
+      if let wf = studio.workflow { WorkflowIcon(workflow: wf, size: 30) }
+      Text(studio.prompt.isEmpty ? "Write a prompt…" : studio.prompt)
+        .font(.geist(14)).foregroundStyle(studio.prompt.isEmpty ? Palette.muted : Palette.fg).lineLimit(1)
+      Spacer(minLength: 4)
+      if studio.running { ProgressView().controlSize(.small).tint(Palette.muted) }
+      Image(systemName: "chevron.up").font(.system(size: 13, weight: .bold)).foregroundStyle(Palette.muted)
+    }
+    .padding(.leading, 7)
+    .padding(.trailing, 14)
+    .frame(height: 46)
+    .background(.ultraThinMaterial, in: .rounded(Radius.panel))
+    .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line2))
+    .environment(\.colorScheme, .dark)
+    .contentShape(.rounded(Radius.panel))
   }
 }

@@ -1,125 +1,300 @@
 import SwiftUI
 
-/// A result full screen; swipe between results. Share, edit, reuse, delete, or run a variation.
+/// A result full screen, on black: swipe sideways between results, pinch to zoom, two
+/// fingers to rotate, drag to pan when zoomed, double-tap to zoom in or reset. Swipe up for
+/// how it was made and what to do with it; swipe down (or ✕) to close.
 struct ResultView: View {
   @Bindable var studio: Studio
   let start: HistoryRecord
   @Environment(Appearance.self) private var appearance
   @Environment(\.dismiss) private var dismiss
   @State private var current: UUID?
-  @State private var confirmingDelete = false
-  @State private var addingTag = false
+  @State private var showingInfo = false
+  @State private var zoomed = false
+  @State private var chromeHidden = false
+
+  init(studio: Studio, start: HistoryRecord) {
+    self.studio = studio
+    self.start = start
+    _current = State(initialValue: start.id)
+  }
 
   private var records: [HistoryRecord] { studio.filtered }
   private var record: HistoryRecord? { records.first { $0.id == current } ?? records.first }
 
   var body: some View {
-    VStack(spacing: 8) {
-      HStack(spacing: 6) {
-        HeaderPill(symbol: "photo", label: dateLabel, value: title)
-        Button { dismiss() } label: { SquareIcon(symbol: "xmark") }.buttonStyle(.plain)
-      }
-
-      TabView(selection: $current) {
-        ForEach(records) { r in
-          FullImage(record: r).tag(Optional(r.id))
+    ZStack {
+      Color.black.ignoresSafeArea()
+      // Paging scroll view: the page under your finger follows it the whole way, with no
+      // layout around it to change size mid-swipe.
+      ScrollView(.horizontal) {
+        LazyHStack(spacing: 0) {
+          ForEach(records) { r in
+            ZoomableImage(record: r, zoomed: r.id == current ? $zoomed : .constant(false)) {
+              withAnimation(.easeOut(duration: 0.2)) { chromeHidden.toggle() }
+            }
+            .containerRelativeFrame(.horizontal)
+            .id(r.id)
+          }
         }
+        .scrollTargetLayout()
       }
-      .tabViewStyle(.page(indexDisplayMode: .never))
+      .scrollTargetBehavior(.paging)
+      .scrollPosition(id: $current)
+      .scrollIndicators(.hidden)
+      .scrollDisabled(zoomed)
+      .ignoresSafeArea()
 
-      if let record { dock(record) }
+      if !chromeHidden { chrome }
     }
-    .padding(.horizontal, 8)
-    .padding(.bottom, 8)
-    .background(Palette.screen.ignoresSafeArea())
+    .simultaneousGesture(
+      DragGesture(minimumDistance: 30).onEnded { value in
+        guard !zoomed, abs(value.translation.height) > abs(value.translation.width) * 1.5 else { return }
+        if value.translation.height < -60 { showingInfo = true }
+        if value.translation.height > 90 { dismiss() }
+      }
+    )
+    .statusBarHidden(chromeHidden)
     .preferredColorScheme(.dark)
-    .onAppear { if current == nil { current = start.id } }
-    .sheet(isPresented: $addingTag) {
+    .onChange(of: current) { _, _ in zoomed = false }
+    .sheet(isPresented: $showingInfo) {
       if let record {
-        TagEditor(studio: studio, record: record)
+        ResultInfo(studio: studio, record: record, close: { dismiss() }, deleted: deleted)
+          .presentationDetents([.medium, .large])
           .presentationBackground(Palette.shell)
           .presentationCornerRadius(30)
           .preferredColorScheme(.dark)
           .environment(appearance)
       }
     }
-    .confirmationDialog("Delete this image?", isPresented: $confirmingDelete, titleVisibility: .visible) {
-      Button("Delete", role: .destructive) { delete() }
+  }
+
+  /// Close button and title on top, the details handle at the bottom; tap the image to hide them.
+  private var chrome: some View {
+    VStack {
+      HStack(alignment: .top) {
+        VStack(alignment: .leading, spacing: 2) {
+          Text(record?.workflowTag ?? "").font(.geist(15, .semibold)).foregroundStyle(.white).lineLimit(1)
+          Text(record?.date.formatted(.dateTime.month(.abbreviated).day().hour().minute()) ?? "")
+            .font(.geistMono(11)).foregroundStyle(.white.opacity(0.7))
+        }
+        .shadow(color: .black.opacity(0.6), radius: 6)
+        Spacer()
+        Button { dismiss() } label: { GlassIcon(symbol: "xmark") }.buttonStyle(.plain)
+      }
+      .padding(.horizontal, 16)
+      Spacer()
+      Button { showingInfo = true } label: {
+        VStack(spacing: 2) {
+          Image(systemName: "chevron.up").font(.system(size: 13, weight: .bold))
+          Text("details").font(.geistMono(11))
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .padding(.horizontal, 18)
+        .padding(.vertical, 8)
+        .background(.ultraThinMaterial, in: .capsule)
+        .environment(\.colorScheme, .dark)
+      }
+      .buttonStyle(.plain)
+      .padding(.bottom, 10)
+    }
+    .transition(.opacity)
+  }
+
+  private func deleted(_ record: HistoryRecord) {
+    let list = records
+    let index = list.firstIndex(of: record) ?? 0
+    studio.history.delete(record)
+    let remaining = records
+    showingInfo = false
+    if remaining.isEmpty {
+      dismiss()
+    } else {
+      current = remaining[min(index, remaining.count - 1)].id
     }
   }
+}
 
-  private var dateLabel: String {
-    guard let record else { return "" }
-    return record.date.formatted(.dateTime.month(.abbreviated).day().hour().minute())
-  }
+/// One result that can be zoomed, rotated and panned.
+private struct ZoomableImage: View {
+  let record: HistoryRecord
+  @Binding var zoomed: Bool
+  var tap: () -> Void
+  @State private var image: UIImage?
+  @State private var scale: CGFloat = 1
+  @State private var baseScale: CGFloat = 1
+  @State private var angle: Angle = .zero
+  @State private var baseAngle: Angle = .zero
+  @State private var offset: CGSize = .zero
+  @State private var baseOffset: CGSize = .zero
 
-  private var title: String { record?.workflowTag ?? "Image" }
-
-  private func dock(_ record: HistoryRecord) -> some View {
-    VStack(spacing: 6) {
-      if !record.prompt.isEmpty {
-        Text(record.prompt)
-          .font(.geist(14))
-          .foregroundStyle(Palette.fg)
-          .lineLimit(3)
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(12)
-          .panel()
-          .textSelection(.enabled)
-      }
-      tags(record)
-      HStack(spacing: 6) {
-        stat("rectangle", "Size", "\(record.width)×\(record.height)")
-        stat("dice", "Seed", record.settings.map { "\($0.sampler.seed)" } ?? "–")
-        stat(
-          "clock", record.settings.map { "\($0.sampler.steps) steps" } ?? "Time",
-          record.seconds.map { String(format: "%.1f s", $0) } ?? "–")
-      }
-      HStack(spacing: 6) {
-        HStack(spacing: 2) {
-          ShareLink(item: record.url) { action("Share", "square.and.arrow.up") }
-          Button {
-            studio.edit(record)
-            dismiss()
-          } label: { action("Edit", "wand.and.stars") }
-          Button {
-            studio.reuse(record)
-            dismiss()
-          } label: { action("Reuse", "arrow.clockwise") }
-          Button { confirmingDelete = true } label: { action("Delete", "trash") }
+  var body: some View {
+    GeometryReader { geo in
+      let aspect = CGFloat(max(record.width, 1)) / CGFloat(max(record.height, 1))
+      Group {
+        if let image {
+          Image(uiImage: image).resizable().aspectRatio(aspect, contentMode: .fit)
+        } else {
+          Color.white.opacity(0.04).aspectRatio(aspect, contentMode: .fit)
         }
-        .buttonStyle(.plain)
-        .padding(3)
-        .panel()
-        .frame(width: 236)
-        Button {
-          studio.variation(record)
-          dismiss()
-        } label: {
-          VStack(spacing: 5) {
-            Text("VARIATION").font(.geist(14, .heavy)).tracking(1.2)
-            Text("new seed").font(.geist(12, .semibold)).opacity(0.75)
+      }
+      .scaleEffect(scale)
+      .rotationEffect(angle)
+      .offset(offset)
+      .frame(width: geo.size.width, height: geo.size.height)
+      .contentShape(.rect)
+      .gesture(
+        MagnifyGesture()
+          .onChanged { scale = max(0.6, min(8, baseScale * $0.magnification)) }
+          .onEnded { _ in settle() }
+          .simultaneously(
+            with: RotateGesture()
+              .onChanged { angle = baseAngle + $0.rotation }
+              .onEnded { _ in settle() })
+      )
+      .simultaneousGesture(
+        DragGesture()
+          .onChanged { value in
+            guard zoomed else { return }
+            offset = CGSize(width: baseOffset.width + value.translation.width, height: baseOffset.height + value.translation.height)
+          }
+          .onEnded { _ in baseOffset = offset },
+        including: zoomed ? .all : .subviews
+      )
+      .onTapGesture(count: 2) {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+          if zoomed { reset() } else {
+            scale = 2.5
+            baseScale = 2.5
+            zoomed = true
           }
         }
-        .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
-        .disabled(studio.running || record.settings == nil)
       }
-      .frame(height: 62)
+      .onTapGesture(count: 1, perform: tap)
     }
-    .shell()
+    .task(id: record.id) {
+      let url = record.url
+      image = await Task.detached(priority: .userInitiated) { Thumbnails.shared.image(url, maxPixels: 2048) }.value
+    }
+    .onChange(of: zoomed) { _, z in if !z { withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { reset() } } }
+  }
+
+  /// Back to fit when let go at or below 1x without a turn; otherwise keep the new state.
+  private func settle() {
+    baseScale = scale
+    baseAngle = angle
+    if scale <= 1.02, abs(angle.degrees) < 3 {
+      withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { reset() }
+    } else {
+      zoomed = true
+    }
+  }
+
+  private func reset() {
+    scale = 1
+    baseScale = 1
+    angle = .zero
+    baseAngle = .zero
+    offset = .zero
+    baseOffset = .zero
+    zoomed = false
+  }
+}
+
+/// How a result was made and what to do with it: prompt, tags, size, seed, time, actions.
+private struct ResultInfo: View {
+  @Bindable var studio: Studio
+  let record: HistoryRecord
+  var close: () -> Void
+  var deleted: (HistoryRecord) -> Void
+  @Environment(Appearance.self) private var appearance
+  @State private var addingTag = false
+  @State private var confirmingDelete = false
+
+  var body: some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: 3) {
+          Text(record.workflowTag).font(.geist(22, .bold)).tracking(-0.6).foregroundStyle(Palette.fg)
+          Text(record.date.formatted(.dateTime.month(.abbreviated).day().hour().minute()))
+            .font(.geistMono(11.5)).foregroundStyle(Palette.muted)
+        }
+        .padding(.horizontal, 6)
+        .padding(.top, 18)
+        if !record.prompt.isEmpty {
+          Text(record.prompt)
+            .font(.geist(15))
+            .foregroundStyle(Palette.fg)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12)
+            .panel()
+            .textSelection(.enabled)
+        }
+        tags
+        HStack(spacing: 6) {
+          stat("rectangle", "Size", "\(record.width)×\(record.height)")
+          stat("dice", "Seed", record.settings.map { "\($0.sampler.seed)" } ?? "–")
+          stat("clock", record.settings.map { "\($0.sampler.steps) steps" } ?? "Time", record.seconds.map { String(format: "%.1f s", $0) } ?? "–")
+        }
+        HStack(spacing: 6) {
+          HStack(spacing: 2) {
+            ShareLink(item: record.url) { action("Share", "square.and.arrow.up") }
+            Button {
+              studio.edit(record)
+              close()
+            } label: { action("Edit", "wand.and.stars") }
+            Button {
+              studio.reuse(record)
+              close()
+            } label: { action("Reuse", "arrow.clockwise") }
+            Button { confirmingDelete = true } label: { action("Delete", "trash") }
+          }
+          .buttonStyle(.plain)
+          .padding(3)
+          .panel()
+          .frame(width: 236)
+          Button {
+            studio.variation(record)
+            close()
+          } label: {
+            VStack(spacing: 5) {
+              Text("VARIATION").font(.geist(14, .heavy)).tracking(1.2)
+              Text("new seed").font(.geist(12, .semibold)).opacity(0.75)
+            }
+          }
+          .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+          .disabled(record.settings == nil)
+        }
+        .frame(height: 62)
+      }
+      .padding(.horizontal, 8)
+      .padding(.bottom, 20)
+    }
+    .scrollIndicators(.hidden)
+    .sheet(isPresented: $addingTag) {
+      TagEditor(studio: studio, record: record)
+        .presentationBackground(Palette.shell)
+        .presentationCornerRadius(30)
+        .preferredColorScheme(.dark)
+        .environment(appearance)
+    }
+    .confirmationDialog("Delete this image?", isPresented: $confirmingDelete, titleVisibility: .visible) {
+      Button("Delete", role: .destructive) { deleted(record) }
+    }
   }
 
   /// Automatic tags (read-only), then the user's (removable), then +.
-  private func tags(_ record: HistoryRecord) -> some View {
-    ScrollView(.horizontal, showsIndicators: false) {
+  private var tags: some View {
+    let current = studio.history.records.first { $0.id == record.id } ?? record
+    return ScrollView(.horizontal, showsIndicators: false) {
       HStack(spacing: 5) {
-        ForEach(record.automaticTokens.filter { $0.kind != .size }) { t in
+        ForEach(current.automaticTokens.filter { $0.kind != .size }) { t in
           TagPill(text: t.display, label: t.label, color: Color(hexString: studio.tags.color(for: t)))
         }
         Rectangle().fill(Palette.line2).frame(width: 1, height: 18).padding(.horizontal, 2)
-        ForEach(record.userTokens) { t in
+        ForEach(current.userTokens) { t in
           Button {
-            var r = record
+            var r = current
             let key = t.kind == .project ? "project:\(t.value)" : t.value
             r.tags = (r.tags ?? []).filter { $0 != key }
             studio.history.update(r)
@@ -131,7 +306,7 @@ struct ResultView: View {
         Button { addingTag = true } label: { TagPill(text: "+ tag") }.buttonStyle(.plain)
       }
     }
-    .fadingRow(inset: 6)
+    .fadingRow(inset: 8)
   }
 
   private func stat(_ symbol: String, _ label: String, _ value: String) -> some View {
@@ -152,41 +327,6 @@ struct ResultView: View {
     .foregroundStyle(Palette.muted)
     .frame(maxWidth: .infinity, minHeight: 54)
     .contentShape(.rect)
-  }
-
-  private func delete() {
-    guard let record else { return }
-    let index = records.firstIndex(of: record) ?? 0
-    studio.history.delete(record)
-    let remaining = records
-    if remaining.isEmpty {
-      dismiss()
-    } else {
-      current = remaining[min(index, remaining.count - 1)].id
-    }
-  }
-}
-
-private struct FullImage: View {
-  let record: HistoryRecord
-  @State private var image: UIImage?
-  var body: some View {
-    // The image itself is the rounded shape: no box around it.
-    ZStack {
-      if let image {
-        Image(uiImage: image).resizable().scaledToFit()
-          .clipShape(.rounded(Radius.panel))
-          .overlay(RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).strokeBorder(Palette.line))
-      } else {
-        RoundedRectangle(cornerRadius: Radius.panel, style: .continuous).fill(Palette.panel)
-          .aspectRatio(CGFloat(max(record.width, 1)) / CGFloat(max(record.height, 1)), contentMode: .fit)
-      }
-    }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
-    .task(id: record.id) {
-      let url = record.url
-      image = await Task.detached(priority: .userInitiated) { Thumbnails.shared.image(url, maxPixels: 2048) }.value
-    }
   }
 }
 
