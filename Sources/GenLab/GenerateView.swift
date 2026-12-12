@@ -36,8 +36,9 @@ struct EditExample: Identifiable {
 struct GenerateView: View {
   @State private var prompt = EditExample.all.first?.regionPrompt
     ?? "A red teapot on a wooden table beside a window, soft morning light."
-  @State private var size = 768
   @State private var model = ImageModel.moss
+  @State private var store = SettingsStore()
+  @State private var showingAdvanced = false
   /// A photo to edit (MOSS only); the prompt is then the edit instruction.
   @State private var photoItem: PhotosPickerItem?
   // While testing edits, start with the first built-in example.
@@ -48,6 +49,30 @@ struct GenerateView: View {
   /// The selected example, to switch between its instruction and its region prompt.
   @State private var example: EditExample? = EditExample.all.first
   private var editing: Bool { model == .moss && photo != nil }
+  /// The workflow a run would use now.
+  private var kind: WorkflowKind {
+    if editing { return regional && region != nil ? .repaint : .edit }
+    return model == .moss ? .moss : .anima
+  }
+  /// The size picker: square text-to-image size, or an edit's output size. 0 when the
+  /// Advanced sheet set a size the picker does not offer.
+  private var size: Binding<Int> {
+    Binding(
+      get: {
+        let s = store[kind]
+        let value = (kind == .moss || kind == .anima) ? (s.width == s.height ? s.width : 0) : s.size
+        return [512, 768, 1024].contains(value) ? value : 0
+      },
+      set: { value in
+        let k = kind
+        if k == .moss || k == .anima {
+          store[k].width = value
+          store[k].height = value
+        } else {
+          store[k].size = value
+        }
+      })
+  }
   @State private var running = false
   @State private var status = ""
   @State private var image: UIImage?
@@ -134,7 +159,7 @@ struct GenerateView: View {
               }
             }
           }
-          Picker("Size", selection: $size) {
+          Picker("Size", selection: size) {
             Text("512").tag(512)
             Text("768").tag(768)
             Text("1024").tag(1024)
@@ -176,11 +201,14 @@ struct GenerateView: View {
             ShareLink(item: logFile) { Label("Export log", systemImage: "doc.text") }
           }
         }
-        ToolbarItem(placement: .topBarTrailing) {
+        ToolbarItemGroup(placement: .topBarTrailing) {
+          Button("Advanced") { showingAdvanced = true }
+            .disabled(running)
           NavigationLink("Diagnostics") { DiagnosticsView() }
             .disabled(running)
         }
       }
+      .sheet(isPresented: $showingAdvanced) { AdvancedView(store: store, kind: kind) }
       .onAppear(perform: syncModels)
     }
   }
@@ -237,8 +265,14 @@ struct GenerateView: View {
     status = "Starting…"
     UIApplication.shared.isIdleTimerDisabled = true
     let prompt = prompt
-    let size = size
     let model = model
+    let kind = kind
+    var settings = store[kind]
+    if settings.randomSeed {
+      settings.sampler.seed = .random(in: 0..<1_000_000)
+      store[kind] = settings
+    }
+    let engine = store.engine
     let source = editing ? photo?.cgImage : nil
     let editRegion = regional ? region : nil
     Task.detached(priority: .userInitiated) {
@@ -252,15 +286,18 @@ struct GenerateView: View {
         Task { @MainActor in status = shown }
       }
       do {
+        engine.apply()
+        defer { EngineChoices.reset() }
+        log("workflow: \(kind.title)")
         let result: ImageResult
         if let source, let editRegion {
           result = try Workflows.run(
-            Workflows.Repaint(image: source, region: editRegion, prompt: prompt, size: size), log: log)
+            Workflows.Repaint(image: source, region: editRegion, prompt: prompt, settings: settings), log: log)
         } else if let source {
-          result = try Workflows.run(Workflows.InstructionEdit(image: source, prompt: prompt, size: size), log: log)
-        } else {
           result = try Workflows.run(
-            Workflows.TextToImage(model: model, prompt: prompt, width: size, height: size), log: log)
+            Workflows.InstructionEdit(image: source, prompt: prompt, region: nil, settings: settings), log: log)
+        } else {
+          result = try Workflows.run(Workflows.TextToImage(model: model, prompt: prompt, settings: settings), log: log)
         }
         let uiImage = UIImage(cgImage: result.image)
         await MainActor.run {
