@@ -239,12 +239,17 @@ private struct Sheen: View {
         let period = 6.5
         let t = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: period) / period
         let phase = min(1, t / 0.18)
+        // A soft diagonal band, much taller than the button so its ends never show.
         LinearGradient(
-          colors: [.clear, .white.opacity(0.5), .clear], startPoint: .leading, endPoint: .trailing
+          stops: [
+            .init(color: .clear, location: 0), .init(color: .white.opacity(0.18), location: 0.3),
+            .init(color: .white.opacity(0.5), location: 0.5), .init(color: .white.opacity(0.18), location: 0.7),
+            .init(color: .clear, location: 1),
+          ], startPoint: .leading, endPoint: .trailing
         )
-        .frame(width: geo.size.width * 0.35)
-        .rotationEffect(.degrees(12))
-        .offset(x: -geo.size.width * 0.4 + phase * geo.size.width * 1.2)
+        .frame(width: geo.size.width * 0.5, height: geo.size.height * 4)
+        .rotationEffect(.degrees(20))
+        .position(x: -geo.size.width * 0.35 + phase * geo.size.width * 1.7, y: geo.size.height / 2)
         .opacity(t < 0.18 ? 1 : 0)
       }
     }
