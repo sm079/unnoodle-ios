@@ -70,15 +70,19 @@ struct ComposerDock: View {
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
       // One line of input groups that scrolls sideways, fading at the right edge.
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) { chips }
-          .padding(.trailing, 24)
+      ScrollViewReader { proxy in
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) { chips }
+            .padding(.trailing, 24)
+        }
+        .onChange(of: addingLoRA) { _, adding in
+          if adding { withAnimation { proxy.scrollTo("lora-end", anchor: .trailing) } }
+        }
       }
       .scrollClipDisabled(false)
       .mask(
         LinearGradient(stops: [.init(color: .black, location: 0.88), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
       )
-      inlineOptions
     }
     .padding(.horizontal, 10)
     .padding(.top, 12)
@@ -147,7 +151,8 @@ struct ComposerDock: View {
     }
   }
 
-  /// [LoRA icon · name strength … · +]. Tap a LoRA for its strength, + for the files.
+  /// [LoRA icon · name strength … · +], all on the one line: tapping a LoRA shows
+  /// − + and delete beside it; + lists the LoRA files to add after it.
   private func loraGroup(_ wf: WorkflowFile, _ c: RunChoices) -> some View {
     InputGroup {
       Image(systemName: "square.stack.3d.up").font(.system(size: 13, weight: .semibold)).foregroundStyle(Palette.fg)
@@ -157,68 +162,53 @@ struct ComposerDock: View {
           addingLoRA = false
           openLoRA = openLoRA == lora.file ? nil : lora.file
         } label: {
-          GroupOption(title: Self.loraName(lora.file), detail: String(format: "%.2f", lora.strength), on: openLoRA == lora.file)
+          GroupOption(title: Self.loraName(lora.file), detail: String(format: "%.1f", lora.strength), on: openLoRA == lora.file)
         }
         .buttonStyle(.plain)
+        if openLoRA == lora.file {
+          Button { step(wf, lora.file, by: -0.1) } label: { GroupOption(symbol: "minus") }.buttonStyle(.plain)
+          Button { step(wf, lora.file, by: 0.1) } label: { GroupOption(symbol: "plus") }.buttonStyle(.plain)
+          Button {
+            updateLoRAs(wf) { $0.removeAll { $0.file == lora.file } }
+            openLoRA = nil
+          } label: { GroupOption(symbol: "trash") }
+          .buttonStyle(.plain)
+        }
       }
       Button {
         openLoRA = nil
         addingLoRA.toggle()
       } label: {
-        GroupOption(symbol: "plus", title: (c.loras ?? []).isEmpty ? "LoRA" : nil, dashed: true, on: addingLoRA)
+        GroupOption(symbol: addingLoRA ? "xmark" : "plus", title: (c.loras ?? []).isEmpty && !addingLoRA ? "LoRA" : nil, dashed: !addingLoRA, on: addingLoRA)
       }
       .buttonStyle(.plain)
-    }
-  }
-
-  /// Under the chip row: a LoRA's strength, the LoRA files to add, or why there are none.
-  @ViewBuilder private var inlineOptions: some View {
-    if let wf = studio.workflow {
       if addingLoRA {
         if !wf.takesLoRAs {
-          inlineNote("\(wf.modelName) can’t load LoRAs yet.")
+          GroupOption(title: "not for \(wf.nameParts.title) yet", dashed: true)
         } else {
-          let chosen = Set((studio.settings.choices(for: wf).loras ?? []).map(\.file))
+          let chosen = Set((c.loras ?? []).map(\.file))
           let files = wf.availableLoRAs.filter { !chosen.contains($0) }
-          if files.isEmpty {
-            inlineNote("No other LoRA files in loras/.")
-          } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-              HStack(spacing: 6) {
-                ForEach(files, id: \.self) { file in
-                  Button {
-                    updateLoRAs(wf) { $0.append(LoRA(file: file)) }
-                    addingLoRA = false
-                    openLoRA = file
-                  } label: { ChipLabel(symbol: "plus", title: Self.loraName(file)) }
-                  .buttonStyle(.plain)
-                }
-              }
-            }
+          if files.isEmpty { GroupOption(title: "no LoRA files", dashed: true) }
+          ForEach(files, id: \.self) { file in
+            Button {
+              updateLoRAs(wf) { $0.append(LoRA(file: file)) }
+              addingLoRA = false
+              openLoRA = file
+            } label: { GroupOption(symbol: "plus", title: Self.loraName(file)) }
+            .buttonStyle(.plain)
           }
         }
-      } else if let file = openLoRA, let lora = (studio.settings.choices(for: wf).loras ?? []).first(where: { $0.file == file }) {
-        HStack(spacing: 10) {
-          Text(Self.loraName(file)).font(.geistMono(11)).foregroundStyle(Palette.muted).lineLimit(1)
-          Slider(
-            value: Binding(
-              get: { Double(lora.strength) },
-              set: { v in updateLoRAs(wf) { list in if let i = list.firstIndex(where: { $0.file == file }) { list[i].strength = Float(v) } } }),
-            in: -2...2, step: 0.05)
-          Text(String(format: "%.2f", lora.strength)).font(.geistMono(12, .semibold)).foregroundStyle(Palette.fg).frame(width: 40)
-          Button {
-            updateLoRAs(wf) { $0.removeAll { $0.file == file } }
-            openLoRA = nil
-          } label: { GroupOption(symbol: "trash") }
-          .buttonStyle(.plain)
-        }
-        .padding(.horizontal, 4)
       }
+      Color.clear.frame(width: 0, height: 0).id("lora-end")
     }
   }
 
-  private func inlineNote(_ text: String) -> some View {
-    Text(text).font(.geist(12.5)).foregroundStyle(Palette.muted).padding(.horizontal, 4)
+  /// Nudges a LoRA's strength, kept within -2…2 and to one decimal.
+  private func step(_ wf: WorkflowFile, _ file: String, by delta: Float) {
+    updateLoRAs(wf) { list in
+      guard let i = list.firstIndex(where: { $0.file == file }) else { return }
+      list[i].strength = min(2, max(-2, ((list[i].strength + delta) * 10).rounded() / 10))
+    }
   }
 
   private func updateLoRAs(_ wf: WorkflowFile, _ edit: (inout [LoRA]) -> Void) {
