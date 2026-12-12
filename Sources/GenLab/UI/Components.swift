@@ -224,7 +224,7 @@ struct RaisedButtonStyle: ButtonStyle {
         }
       }
       .background(shape.fill(dark ? Color(hex: 0x151517) : accent.edge).offset(y: pressed ? 1 : 4))
-      .shadow(color: dark ? .black.opacity(0.5) : accent.glow, radius: 15, y: 10)
+      .shadow(color: dark ? .black.opacity(0.4) : accent.glow.opacity(0.45), radius: 8, y: 5)
       .offset(y: pressed ? 3 : 0)
       .padding(.bottom, 4)
       .animation(.spring(response: 0.3, dampingFraction: 0.55), value: pressed)
