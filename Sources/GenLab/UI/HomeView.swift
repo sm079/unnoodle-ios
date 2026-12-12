@@ -5,14 +5,14 @@ import SwiftUI
 struct HomeView: View {
   @State private var studio = Studio()
   @Environment(Appearance.self) private var appearance
-  @State private var showingDiagnostics = false
+  @State private var showingSettings = false
   @State private var linkingFolder = false
   @State private var opened: HistoryRecord?
   var body: some View {
     NavigationStack {
       // The library is the base layer; it ends where the composer starts.
       VStack(spacing: 0) {
-        TopBar(studio: studio, showDiagnostics: { showingDiagnostics = true }, linkFolder: { linkingFolder = true })
+        TopBar(studio: studio, showSettings: { showingSettings = true })
           .padding(.horizontal, 8)
           .padding(.bottom, 6)
         ScrollView {
@@ -30,10 +30,8 @@ struct HomeView: View {
       .ignoresSafeArea(.container, edges: .bottom)
       .background(Palette.screen.ignoresSafeArea())
       .toolbar(.hidden, for: .navigationBar)
-      .navigationDestination(isPresented: $showingDiagnostics) {
-        DiagnosticsView()
-          .toolbar(.visible, for: .navigationBar)
-          .preferredColorScheme(.dark)
+      .navigationDestination(isPresented: $showingSettings) {
+        SettingsView(studio: studio)
       }
       .fileImporter(isPresented: $linkingFolder, allowedContentTypes: [.folder]) { result in
         if case .success(let folder) = result {
@@ -59,43 +57,33 @@ struct HomeView: View {
 
 private struct TopBar: View {
   @Bindable var studio: Studio
-  var showDiagnostics: () -> Void
-  var linkFolder: () -> Void
+  var showSettings: () -> Void
   @Environment(Appearance.self) private var appearance
 
   var body: some View {
-    @Bindable var appearance = appearance
     HStack(spacing: 6) {
-      HeaderPill(symbol: "flask", label: "unnoodle", value: "Library")
+      HStack(spacing: 10) {
+        NoodleMark()
+        VStack(alignment: .leading, spacing: 1) {
+          Text("unnoodle").font(.geist(17, .semibold)).foregroundStyle(Palette.fg)
+          Text(studio.filter == .all ? "gallery" : "gallery · \(studio.filter.title.lowercased())")
+            .font(.geistMono(10.5)).foregroundStyle(Palette.muted)
+        }
+        Spacer(minLength: 0)
+      }
+      .padding(6)
+      .panel()
       Menu {
         Picker("Show", selection: $studio.filter) {
           ForEach(LibraryFilter.allCases) { Text($0.title).tag($0) }
         }
       } label: {
         SquareIcon(
-          symbol: "square.grid.2x2",
+          symbol: "line.3.horizontal.decrease",
           tint: studio.filter == .all ? Palette.fg : appearance.accent.solid)
       }
-      Menu {
-        Section("Models") {
-          Button("Link share folder…", systemImage: "folder.badge.plus", action: linkFolder)
-          Button("Sync models now", systemImage: "arrow.triangle.2.circlepath") { studio.syncModels() }
-            .disabled(!ModelSync.hasFolder)
-        }
-        Button("Diagnostics", systemImage: "stethoscope", action: showDiagnostics)
-        if let log = studio.lastLog {
-          ShareLink(item: log) { Label("Export last log", systemImage: "doc.text") }
-        }
-        Picker(selection: $appearance.accent) {
-          ForEach(Accent.allCases) { Text($0.name).tag($0) }
-        } label: {
-          Label("Accent", systemImage: "paintpalette")
-        }
-        .pickerStyle(.menu)
-      } label: {
-        SquareIcon(symbol: "ellipsis")
-      }
-      .disabled(studio.running)
+      Button(action: showSettings) { SquareIcon(symbol: "gearshape") }
+        .buttonStyle(.plain)
     }
   }
 }

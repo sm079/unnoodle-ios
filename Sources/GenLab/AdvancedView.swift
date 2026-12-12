@@ -81,14 +81,12 @@ struct AdvancedView: View {
           if kind == .edit || kind == .repaint { reference }
           if kind == .edit { markedArea }
           loras
-          engine
           HStack(spacing: 6) {
             Button { store.reset(kind) } label: { ChipLabel(symbol: "arrow.counterclockwise", title: "Reset \(kind.title)") }
-            Button { store.engine = EngineChoices() } label: { ChipLabel(symbol: "cpu", title: "Reset engine") }
           }
           .buttonStyle(.plain)
           .padding(.vertical, 6)
-          Text("Each workflow keeps its own settings. Nothing here is checked: far from the defaults, images can turn out poorly or the run can run out of memory.")
+          Text("Each workflow keeps its own settings; engine choices are in Settings. Nothing here is checked: far from the defaults, images can turn out poorly or the run can run out of memory.")
             .font(.geist(12)).foregroundStyle(Palette.dim).padding(.horizontal, 8).padding(.bottom, 20)
         }
       }
@@ -207,26 +205,6 @@ struct AdvancedView: View {
     }
     .padding(.vertical, 11)
     .overlay(alignment: .bottom) { if !last { Rectangle().fill(Palette.line).frame(height: 1) } }
-  }
-
-  private var engine: some View {
-    section("cpu", "All workflows", "Engine") {
-      row("DiT weights (MOSS)") {
-        menu(
-          [("Automatic", ModelFiles.DiTWeights?.none)] + ModelFiles.DiTWeights.allCases.map { ($0.rawValue, Optional($0)) },
-          selection: $store.engine.ditWeights)
-      }
-      row("weight streaming") {
-        menu(
-          [("Automatic", Int32?.none)] + EngineSettings.StreamMode.allCases.map { ($0.description, Optional($0.rawValue)) },
-          selection: $store.engine.streamMode)
-      }
-      row("Neural Engine hybrid", divider: false) {
-        menu(
-          [("Automatic (\(EngineSettings.neuralEngineHybridAuto ? "on" : "off"))", Bool?.none), ("On", Optional(true)), ("Off", Optional(false))],
-          selection: $store.engine.neuralEngine)
-      }
-    }
   }
 
   // MARK: Parts
