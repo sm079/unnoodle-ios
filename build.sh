@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
-# Builds an unsigned release .ipa with xtool and drops it in the phone sync folder.
+# Builds an unsigned release .ipa with xtool and drops it in an output folder (for
+# example one that syncs to the phone).
 #
 #   bash build.sh [what-changed]      (run inside WSL from the repo root)
 #
+# Where the .ipa goes: UNNOODLE_SHARE_DIR, which can be set in an untracked
+# build.local.env next to this script; without it, dist/ in the repo.
 # The build runs in a copy on the Linux filesystem: compiling ccv's C sources
 # over /mnt is several times slower.
 set -euo pipefail
@@ -10,8 +13,11 @@ set -euo pipefail
 APP=unnoodle
 WHAT="${1:-build}"
 REPO="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck disable=SC1091
+[ -f "$REPO/build.local.env" ] && . "$REPO/build.local.env"
 WORK="${UNNOODLE_BUILD_DIR:-$HOME/build/$APP}"
-SHARE="${UNNOODLE_SHARE_DIR:-/mnt/e/Files/Ferry/apps/unnoodle/builds}"
+SHARE="${UNNOODLE_SHARE_DIR:-$REPO/dist}"
+mkdir -p "$SHARE"
 
 mkdir -p "$WORK"
 rsync -a --delete \

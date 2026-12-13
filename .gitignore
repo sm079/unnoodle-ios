@@ -20,6 +20,8 @@ __pycache__/
 # Local environment
 .env
 .env.*
+build.local.env
+dist/
 .DS_Store
 
 # Downloaded model assets (tokenizer etc.)
