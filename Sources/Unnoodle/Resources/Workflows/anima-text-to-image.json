@@ -10,5 +10,16 @@
   "task": "text-to-image",
   "model": "anima",
   "sampling": { "sampler": "euler", "schedule": "simple", "steps": 8, "shift": 3 },
-  "output": { "width": 1024, "height": 1024 }
+  "output": { "width": 1024, "height": 1024 },
+  "files": [
+    { "path": "unet/anima_turbo_v1.2_i8x.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/unet/anima_turbo_v1.2_i8x.ckpt",
+      "size": 2393454096, "sha256": "831ab9a84e71616cc018649400ac57ba022a46f7803296c51797312f088f4123" },
+    { "path": "te/anima_qwen3_0.6b_q8p.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/te/anima_qwen3_0.6b_q8p.ckpt",
+      "size": 624508165, "sha256": "3a04c246d79030526db7d5a9f1e051e09b25555001602c0eced78699da756091" },
+    { "path": "vae/anima_vae_f16.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/vae/anima_vae_f16.ckpt",
+      "size": 50704384, "sha256": "23b5caf5a592c59a8cbd53c2882fa1cd6a9bdc801c17928544aa7d9d2ba2d58f" }
+  ]
 }
