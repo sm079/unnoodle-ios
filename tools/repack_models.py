@@ -16,7 +16,7 @@ from unnoodle.store import make_single_file  # noqa: E402
 # output: (stores merged into one index, their external data or None, [(blob name, file)])
 LAYOUT = {
     "moss_image_sft_i8x.ckpt": (["moss_image_sft_i8x.ckpt"], "moss_image_sft_i8x.ckpt-tensordata", []),
-    "qwen3.5_9b_q8p.ckpt": (["qwen3.5_9b_q8p_v2.ckpt"], "qwen3.5_9b_q8p.ckpt-tensordata",
+    "qwen3.5_9b_q8p.ckpt": (["qwen3.5_9b_q8p.ckpt"], "qwen3.5_9b_q8p.ckpt-tensordata",
                             [("embedding", "qwen3.5_9b_embed_i8.bin"), ("tokenizer", "qwen3.5_tokenizer.json")]),
     "flux2_vae_f16.ckpt": (["flux2_vae_decoder_f16.ckpt", "flux2_vae_encoder_f16.ckpt"], None, []),
     "anima_turbo_v1.2_i8x.ckpt": (["anima_turbo_v1.2_i8x.ckpt", "anima_adapter_f16.ckpt"],
