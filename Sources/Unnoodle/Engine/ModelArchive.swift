@@ -1,10 +1,12 @@
 import Foundation
 import SQLite3
 
-/// Single-file model stores (tools/genlab/store.py make_single_file): an s4nnc store whose
+/// Single-file model stores (tools/unnoodle/store.py make_single_file): an s4nnc store whose
 /// tensor data follows the SQLite part in the same file (s4nnc's trailer layout, found
 /// through header bytes 60-63), plus extra blobs (embedding tables, tokenizers) listed in a
-/// `genlab_blobs` table with offsets relative to the start of the tensor data.
+/// `genlab_blobs` table with offsets relative to the start of the tensor data. (The table
+/// name dates from the app's earlier name; it is part of the file format, so it stays and
+/// existing model files keep loading.)
 enum ModelArchive {
   /// Where the tensor data starts, or nil for a plain store.
   static func trailerOffset(_ url: URL) -> Int? {

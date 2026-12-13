@@ -35,9 +35,9 @@ import time
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from genlab.quant import hadamard, kmeans_q8p, quantize_8i_rowwise  # noqa: E402,F401
-from genlab.sources import DiffusersSource, Source, open_source  # noqa: E402,F401
-from genlab.store import *  # noqa: E402,F401,F403
+from unnoodle.quant import hadamard, kmeans_q8p, quantize_8i_rowwise  # noqa: E402,F401
+from unnoodle.sources import DiffusersSource, Source, open_source  # noqa: E402,F401
+from unnoodle.store import *  # noqa: E402,F401,F403
 
 WIDTH, FFN, HEADS, HEAD_DIM, LAYERS = 3072, 8192, 24, 128, 42
 

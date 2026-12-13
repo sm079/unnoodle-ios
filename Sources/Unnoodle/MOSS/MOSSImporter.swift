@@ -3,27 +3,10 @@ import NNC
 
 /// Where imported models and check files live (Documents/Models).
 enum ModelFiles {
-  /// Models are large and slow to import, so they must survive app updates.
-  /// Inside LiveContainer each install can get a fresh data folder
-  /// (<host Documents>/Data/Application/<id>/Documents), so models go in the
-  /// host's Documents instead: On My iPhone › LiveContainer › GenLab › Models.
-  /// Outside LiveContainer they live in the app's own Documents/Models.
+  /// The app's own Documents/Models (On My iPhone › unnoodle › Models).
   static var directory: URL {
-    let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    if let host = liveContainerHostDocuments(of: documents) {
-      return host.appendingPathComponent("GenLab/Models", isDirectory: true)
-    }
-    return documents.appendingPathComponent("Models", isDirectory: true)
-  }
-
-  /// The host app's Documents when `documents` is a LiveContainer guest folder.
-  static func liveContainerHostDocuments(of documents: URL) -> URL? {
-    let application = documents.deletingLastPathComponent().deletingLastPathComponent()
-    let data = application.deletingLastPathComponent()
-    guard application.lastPathComponent == "Application", data.lastPathComponent == "Data"
-    else { return nil }
-    let host = data.deletingLastPathComponent()
-    return host.lastPathComponent == "Documents" ? host : nil
+    FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+      .appendingPathComponent("Models", isDirectory: true)
   }
   static var mossStore: URL { directory.appendingPathComponent(DiTWeights.q8p.fileName) }
 
@@ -57,41 +40,6 @@ enum ModelFiles {
   }
   static var mossReference: URL {
     directory.appendingPathComponent("moss-check-reference.safetensors")
-  }
-
-  /// Inside LiveContainer, installing a new build can give it a fresh data folder
-  /// (…/Data/Application/<id>/Documents) next to the old one. Moves converted models
-  /// left in sibling folders into this one; a rename on the same volume, so instant.
-  /// Returns a line per file moved.
-  @discardableResult
-  static func adoptModelsFromPreviousInstalls() -> [String] {
-    let fm = FileManager.default
-    let documents = fm.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    guard liveContainerHostDocuments(of: documents) != nil else { return [] }
-    let applications = documents.deletingLastPathComponent().deletingLastPathComponent()
-    let siblings: [URL]
-    do {
-      siblings = try fm.contentsOfDirectory(at: applications, includingPropertiesForKeys: nil)
-    } catch {
-      return ["cannot list previous install folders: \(error.localizedDescription)"]
-    }
-    var moved: [String] = ["\(siblings.count) install folder(s) in LiveContainer"]
-    try? fm.createDirectory(at: directory, withIntermediateDirectories: true)
-    for sibling in siblings {
-      let models = sibling.appendingPathComponent("Documents/Models")
-      guard let files = try? fm.contentsOfDirectory(at: models, includingPropertiesForKeys: nil) else {
-        continue
-      }
-      moved.append("\(sibling.lastPathComponent): \(files.map(\.lastPathComponent))")
-      for file in files where !file.lastPathComponent.hasSuffix(".partial") {
-        let target = directory.appendingPathComponent(file.lastPathComponent)
-        guard !fm.fileExists(atPath: target.path) else { continue }
-        if (try? fm.moveItem(at: file, to: target)) != nil {
-          moved.append("moved \(file.lastPathComponent) from previous install \(sibling.lastPathComponent)")
-        }
-      }
-    }
-    return moved
   }
 }
 

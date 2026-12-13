@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct GenLabApp: App {
+struct UnnoodleApp: App {
   @State private var appearance = Appearance()
 
   init() {

@@ -3,7 +3,7 @@ import Foundation
 /// Handles files picked with Import: a MOSS checkpoint is converted into the
 /// app's store; a reference file for the check is copied into Documents/Models.
 enum ImportFiles {
-  /// The app's own Documents folder, shown in Files as On My iPhone › GenLab.
+  /// The app's own Documents folder, shown in Files as On My iPhone › unnoodle.
   static var appFolder: URL {
     FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
   }
@@ -18,18 +18,13 @@ enum ImportFiles {
     .sorted { $0.lastPathComponent < $1.lastPathComponent }
   }
 
-  /// A path as the Files app shows it. Inside LiveContainer, Documents is
-  /// LiveContainer/Data/Application/<id>/Documents rather than a GenLab folder.
+  /// A path as the Files app shows it: Documents appears as On My iPhone › unnoodle.
   static func displayPath(_ url: URL) -> String {
     let parts = url.path.split(separator: "/").map(String.init)
-    // The outermost Documents appears in Files as On My iPhone › <app>. When the app
-    // runs inside LiveContainer, its own Documents is nested inside LiveContainer's.
     guard let first = parts.firstIndex(of: "Documents") else { return url.path }
-    let host =
-      ModelFiles.liveContainerHostDocuments(of: appFolder) == nil ? "GenLab" : "LiveContainer"
     let inside = parts[(first + 1)...]
-    if inside.isEmpty { return "On My iPhone › \(host)" }
-    return "On My iPhone › \(host) › " + inside.joined(separator: " › ")
+    if inside.isEmpty { return "On My iPhone › unnoodle" }
+    return "On My iPhone › unnoodle › " + inside.joined(separator: " › ")
   }
 
   /// Imports every .safetensors file in the app folder, reference first.

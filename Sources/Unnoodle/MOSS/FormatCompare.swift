@@ -72,7 +72,7 @@ enum FormatCompare {
     formatter.timeZone = TimeZone(identifier: "UTC")
     formatter.dateFormat = "MMdd-HHmmss"
     let url = ReportStore.directory.appendingPathComponent(
-      "GenLab-\(name)-\(formatter.string(from: Date())).png")
+      "unnoodle-\(name)-\(formatter.string(from: Date())).png")
     guard
       let destination = CGImageDestinationCreateWithURL(
         url as CFURL, UTType.png.identifier as CFString, 1, nil)

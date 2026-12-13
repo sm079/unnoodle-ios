@@ -3,14 +3,14 @@
 import PackageDescription
 
 let package = Package(
-  name: "GenLab",
+  name: "Unnoodle",
   platforms: [
     .iOS(.v17),
     .macOS(.v14),
   ],
   products: [
     // xtool expects exactly one library product: the app.
-    .library(name: "GenLab", targets: ["GenLab"])
+    .library(name: "Unnoodle", targets: ["Unnoodle"])
   ],
   dependencies: [
     // Pinned by revision: ccv (pulled in by s4nnc) uses unsafeFlags, which SwiftPM
@@ -21,7 +21,7 @@ let package = Package(
   ],
   targets: [
     .target(
-      name: "GenLab",
+      name: "Unnoodle",
       dependencies: [
         .product(name: "NNC", package: "s4nnc")
       ],

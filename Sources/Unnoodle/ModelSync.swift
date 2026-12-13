@@ -2,9 +2,8 @@ import Foundation
 
 /// Keeps the models folder in step with a folder the user picked once (the PC-to-phone
 /// share folder). The permission to read it is kept as a security-scoped bookmark next
-/// to the models, so it survives app updates (inside LiveContainer each update gets a
-/// fresh data folder). On launch, model files that are new or changed in the share
-/// folder are copied in; unchanged ones are skipped.
+/// to the models, so it survives app updates. On launch, model files that are new or
+/// changed in the share folder are copied in; unchanged ones are skipped.
 enum ModelSync {
   /// Component folders of the share folder (and of the models folder on the phone).
   static let folders = ["unet", "te", "vae", "loras", "workflows"]
