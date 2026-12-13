@@ -67,6 +67,11 @@ bash build.sh my-change      # → dist/unnoodle-<date>-<commit>-my-change.ipa
 
 Work in progress. It's a personal project and changes often; more models are on the way.
 
+## License
+
+[GPL-3.0](LICENSE): you can use, change and share it; copies and changed versions you share
+must stay open source under the same license. Models keep their own licenses.
+
 ## Credits
 
 Built on [s4nnc](https://github.com/liuliu/s4nnc) and [ccv](https://github.com/liuliu/ccv)
