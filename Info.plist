@@ -4,6 +4,10 @@
 <dict>
 	<key>CFBundleDisplayName</key>
 	<string>unnoodle</string>
+	<key>CFBundleShortVersionString</key>
+	<string>0.1.0</string>
+	<key>CFBundleVersion</key>
+	<string>1</string>
 	<!-- Show Documents (saved reports, later images and models) in the Files app. -->
 	<key>UIFileSharingEnabled</key>
 	<true/>
