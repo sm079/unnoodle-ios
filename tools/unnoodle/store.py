@@ -166,7 +166,8 @@ def make_single_file(sqlite_path, data_path, out, blobs=()):
 
     `blobs` are (name, bytes or path) appended after the tensor data (embedding tables,
     tokenizers) and listed in a `genlab_blobs` table (name, offset, length), offsets
-    relative to the tensor data like the tensors'. s4nnc ignores the extra table."""
+    relative to the tensor data like the tensors'. s4nnc ignores the extra table. (The
+    table name dates from the app's earlier name; it is part of the file format.)"""
     data_size = os.path.getsize(data_path) if data_path and os.path.exists(data_path) else 0
     entries = []
     position = data_size

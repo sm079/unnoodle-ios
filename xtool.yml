@@ -1,4 +1,4 @@
 version: 1
-bundleID: dev.genlab.GenLab
+bundleID: dev.unnoodle.app
 infoPath: Info.plist
-entitlementsPath: GenLab.entitlements
+entitlementsPath: Unnoodle.entitlements

@@ -14,7 +14,7 @@ Writes, into <out dir>:
 
 Parameter ids are "__<graph>__[t-<source name>-0-<0 weight | 1 bias>]": the app names every
 model after its source tensor. Rows of rotary q/k projections (and their norm gains) are
-reordered so rotary pairs are adjacent (see genlab.store.interleave_head_rows). Tensors are
+reordered so rotary pairs are adjacent (see unnoodle.store.interleave_head_rows). Tensors are
 written in the order the models use them, because the app streams the external file front
 to back.
 """
@@ -26,8 +26,8 @@ import time
 import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from genlab.sources import Source  # noqa: E402
-from genlab.store import (  # noqa: E402
+from unnoodle.sources import Source  # noqa: E402
+from unnoodle.store import (  # noqa: E402
     FORMAT_NCHW, FORMAT_NHWC, StoreWriter, interleave_head_rows, param_key, write_embedding_table)
 
 DIT_FILE = "anima-turbo-v1.2"

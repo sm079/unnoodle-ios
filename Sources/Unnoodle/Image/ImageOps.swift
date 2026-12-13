@@ -232,7 +232,7 @@ enum ImageOps {
     let formatter = DateFormatter()
     formatter.locale = Locale(identifier: "en_US_POSIX")
     formatter.dateFormat = "MMdd-HHmmss"
-    let url = folder.appendingPathComponent("GenLab-\(formatter.string(from: Date())).png")
+    let url = folder.appendingPathComponent("unnoodle-\(formatter.string(from: Date())).png")
     guard
       let destination = CGImageDestinationCreateWithURL(
         url as CFURL, UTType.png.identifier as CFString, 1, nil)

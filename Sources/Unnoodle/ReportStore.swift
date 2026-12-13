@@ -1,7 +1,7 @@
 import Foundation
 
 /// Saves diagnostic reports as plain-text files in the app's Documents folder
-/// (visible in the Files app under "GenLab") so they can be shared as files.
+/// (visible in the Files app under "unnoodle") so they can be shared as files.
 ///
 /// A run writes each line to `<name>.partial.txt` as it is logged, flushed to
 /// disk, and renames it to `<name>.txt` when it finishes. A `.partial.txt` left
@@ -41,7 +41,7 @@ enum ReportStore {
       formatter.locale = Locale(identifier: "en_US_POSIX")
       formatter.timeZone = TimeZone(identifier: "UTC")
       formatter.dateFormat = "MMdd-HHmmss"
-      let name = "GenLab-\(kind)-\(formatter.string(from: Date()))"
+      let name = "unnoodle-\(kind)-\(formatter.string(from: Date()))"
       try? FileManager.default.createDirectory(
         at: ReportStore.directory, withIntermediateDirectories: true)
       partialURL = ReportStore.directory.appendingPathComponent("\(name).partial.txt")

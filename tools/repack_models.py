@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from genlab.store import make_single_file  # noqa: E402
+from unnoodle.store import make_single_file  # noqa: E402
 
 # output: (stores merged into one index, their external data or None, [(blob name, file)])
 LAYOUT = {
