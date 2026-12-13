@@ -11,5 +11,19 @@
   "model": "moss",
   "sampling": { "sampler": "euler", "schedule": "snapped", "steps": 4, "shift": 5 },
   "loras": [{ "file": "loras/moss_image_4step_lora_f16.ckpt", "strength": 1 }],
-  "output": { "width": 768, "height": 768 }
+  "output": { "width": 768, "height": 768 },
+  "files": [
+    { "path": "unet/moss_image_sft_i8x.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/unet/moss_image_sft_i8x.ckpt",
+      "size": 5413263360, "sha256": "3253ec8ab669c42a6a45b655ec444be439533ad9cfbfecd81ae6b9766ab93cc3" },
+    { "path": "te/qwen3.5_9b_q8p.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/te/qwen3.5_9b_q8p.ckpt",
+      "size": 8181203789, "sha256": "d529eb41e090f3bf208ba46f7554f81192d8782f9c498d75602c18e8c4dc89c0" },
+    { "path": "vae/flux2_vae_f16.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/vae/flux2_vae_f16.ckpt",
+      "size": 168345600, "sha256": "ec1cdd512cdb583376c8b097cf89e3640ce918e659010ad67c370bba47343b95" },
+    { "path": "loras/moss_image_4step_lora_f16.ckpt",
+      "url": "https://huggingface.co/sm079/unnoodle-models/resolve/main/loras/moss_image_4step_lora_f16.ckpt",
+      "size": 793788416, "sha256": "d71f6a3fe40137b043278aa85c0072df0a02deac7b3b1b859143bcbe2fa56902" }
+  ]
 }
