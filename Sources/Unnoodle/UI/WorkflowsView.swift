@@ -15,8 +15,10 @@ struct WorkflowsView: View {
   @FocusState private var searching: Bool
   /// The workflow whose download section is unfolded.
   @State private var expanded: String?
-  /// The workflow a folder is being picked for.
+  /// The workflow a folder is being picked for (kept apart from the picker's flag: the
+  /// picker clears its flag before it hands over the folder).
   @State private var folderFor: WorkflowFile?
+  @State private var pickingFolder = false
 
   private var library: WorkflowLibrary { studio.workflows }
   private var downloads: ModelDownloads { studio.downloads }
@@ -88,10 +90,7 @@ struct WorkflowsView: View {
       }
       .scrollIndicators(.hidden)
       .scrollDismissesKeyboard(.interactively)
-      .fileImporter(
-        isPresented: Binding(get: { folderFor != nil }, set: { if !$0 { folderFor = nil } }),
-        allowedContentTypes: [.folder]
-      ) { result in
+      .fileImporter(isPresented: $pickingFolder, allowedContentTypes: [.folder]) { result in
         if case .success(let folder) = result, let wf = folderFor {
           downloads.importFolder(folder, workflowID: wf.id, files: library.missingRefs(wf))
         }
@@ -128,9 +127,10 @@ struct WorkflowsView: View {
     let _ = studio.modelsVersion
     let missing = library.missingRefs(wf)
     let active = downloads.isActive(wf.id)
-    if expanded == wf.id, !missing.isEmpty || active {
+    if expanded == wf.id {
       DownloadSection(studio: studio, workflow: wf, missing: missing, header: row(wf, missing: missing, inSection: true)) {
         folderFor = wf
+        pickingFolder = true
       }
     } else if active {
       VStack(spacing: 6) {
@@ -172,16 +172,14 @@ struct WorkflowsView: View {
           }
         }
       }
-      Menu {
-        Button("Info", systemImage: "info.circle") { info = wf }
-        if let url = wf.url { ShareLink(item: url) { Label("Share file", systemImage: "square.and.arrow.up") } }
-        if wf.source == .imported {
-          Button("Remove", systemImage: "trash", role: .destructive) { library.remove(wf) }
-        }
+      // Unfolds the workflow: its model files and what it runs.
+      Button {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { expanded = expanded == wf.id ? nil : wf.id }
       } label: {
-        Image(systemName: "ellipsis").font(.system(size: 15, weight: .semibold)).foregroundStyle(Palette.muted)
-          .frame(width: 30, height: 40).contentShape(.rect)
+        Image(systemName: expanded == wf.id ? "chevron.up" : "chevron.down").font(.system(size: 13, weight: .bold))
+          .foregroundStyle(Palette.muted).frame(width: 30, height: 40).contentShape(.rect)
       }
+      .buttonStyle(.plain)
     }
     .padding(10)
     .panel(outline: on ? appearance.accent.line : Palette.line)

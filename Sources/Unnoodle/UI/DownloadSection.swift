@@ -1,8 +1,9 @@
 import SwiftUI
 
-/// A workflow that needs model files, unfolded in Workflows: its row, a panel with each
-/// missing file (and free space), the overall progress while it downloads, and the button
-/// bar: FOLDER and DOWNLOAD, or PAUSE / RESUME and cancel.
+/// A workflow unfolded in Workflows: its row, then two subsections like Settings' sections.
+/// Model files: each missing file (and free space), the progress while it downloads, and the
+/// button bar (FOLDER and DOWNLOAD, or PAUSE / RESUME and cancel). About: what the workflow
+/// runs, from its file, and sharing the file.
 struct DownloadSection<Header: View>: View {
   @Bindable var studio: Studio
   let workflow: WorkflowFile
@@ -23,31 +24,102 @@ struct DownloadSection<Header: View>: View {
   /// Room for the files plus a little to spare.
   private var fits: Bool { ModelDownloads.freeSpace > needed + 500_000_000 }
 
+  private var ready: Bool { missing.isEmpty && !active }
+
   var body: some View {
     VStack(spacing: 6) {
       header
-      VStack(spacing: 0) {
-        ForEach(Array(files.enumerated()), id: \.element.path) { i, f in
-          fileRow(f, divider: i < files.count - 1 || !active)
+      subhead(ready ? "checkmark" : "arrow.down", "model files", filesSummary)
+      if !ready {
+        VStack(spacing: 0) {
+          ForEach(Array(files.enumerated()), id: \.element.path) { i, f in
+            fileRow(f, divider: i < files.count - 1 || !active)
+          }
+          if !active { spaceRow }
         }
-        if !active { spaceRow }
+        .padding(.horizontal, 14)
+        .panel()
+        if active {
+          DownloadProgressLine(downloads: downloads, workflowID: workflow.id).padding(.horizontal, 4).padding(.top, 2)
+        }
+        if let note = downloads.folderNotes[workflow.id] { foot(note) }
+        if !active, !downloadable.isEmpty, !fits {
+          foot("Free up \(ModelDownloads.gb(needed + 500_000_000 - ModelDownloads.freeSpace)), or remove another workflow's models.")
+        }
+        buttons.frame(height: 62)
+      }
+      subhead("doc.text", "about", "v\(workflow.version ?? 1) · \(sourceLabel)")
+      about
+    }
+    .shell()
+  }
+
+  private var filesSummary: String {
+    if ready { return "all on this phone" }
+    if active, let p = downloads.progress(workflow.id) {
+      return downloads.isPaused(workflow.id) ? "paused · \(Int(p.fraction * 100))%" : "downloading · \(Int(p.fraction * 100))%"
+    }
+    if !downloadable.isEmpty, downloadable.count == missing.count { return "\(ModelDownloads.gb(needed)) to download" }
+    return "\(missing.count) file\(missing.count == 1 ? "" : "s") needed"
+  }
+
+  private var sourceLabel: String {
+    switch workflow.source {
+    case .builtIn: "built in"
+    case .synced: "from the share folder"
+    case .imported: "imported"
+    }
+  }
+
+  /// A subsection's heading, as Settings' sections have it.
+  private func subhead(_ symbol: String, _ label: String, _ value: String) -> some View {
+    HStack(spacing: 10) {
+      IconTile(symbol: symbol, small: true)
+      LabelValue(label: label, value: value)
+      Spacer()
+    }
+    .padding(.horizontal, 6)
+    .padding(.top, 6)
+  }
+
+  // MARK: About
+
+  private var about: some View {
+    let s = workflow.settings
+    return VStack(spacing: 6) {
+      VStack(spacing: 0) {
+        aboutRow("runs", workflow.modelName)
+        aboutRow("asks for", workflow.inputsSummary)
+        aboutRow("sampling", "\(s.sampler.sampler.rawValue) · \(s.sampler.steps) steps · shift \(s.sampler.shift.formatted())")
+        aboutRow(
+          "loras",
+          s.loras.isEmpty ? "none" : s.loras.map { ComposerDock.loraName($0.file) }.joined(separator: ", "), divider: false)
       }
       .padding(.horizontal, 14)
       .panel()
-      if active {
-        DownloadProgressLine(downloads: downloads, workflowID: workflow.id).padding(.horizontal, 4).padding(.top, 2)
+      HStack(spacing: 6) {
+        if let url = workflow.url {
+          ShareLink(item: url) { ChipLabel(symbol: "square.and.arrow.up", title: "Share the file") }
+        }
+        if workflow.source == .imported {
+          Button { studio.workflows.remove(workflow) } label: { ChipLabel(symbol: "trash", title: "Remove") }
+            .buttonStyle(.plain)
+        }
+        Spacer()
       }
-      if let note = downloads.folderNotes[workflow.id] { foot(note) }
-      if !active, !downloadable.isEmpty, !fits {
-        foot("Free up \(ModelDownloads.gb(needed + 500_000_000 - ModelDownloads.freeSpace)), or remove another workflow's models.")
-      }
-      buttons.frame(height: 62)
+      .padding(.horizontal, 2)
+      .padding(.bottom, 2)
     }
-    .shell()
-    .overlay(
-      RoundedRectangle(cornerRadius: Radius.shell, style: .continuous).strokeBorder(appearance.accent.line)
-    )
-    .background(RoundedRectangle(cornerRadius: Radius.shell + 4, style: .continuous).fill(appearance.accent.ring).padding(-4))
+  }
+
+  private func aboutRow(_ key: String, _ value: String, divider: Bool = true) -> some View {
+    HStack(alignment: .firstTextBaseline, spacing: 10) {
+      Text(key).font(.geistMono(12.5)).foregroundStyle(Palette.muted)
+      Spacer(minLength: 8)
+      Text(value).font(.geistMono(11.5)).foregroundStyle(Palette.fg).multilineTextAlignment(.trailing)
+    }
+    .padding(.vertical, 13)
+    .overlay(alignment: .bottom) { if divider { Rectangle().fill(Palette.line).frame(height: 1) } }
   }
 
   // MARK: Rows
@@ -73,7 +145,7 @@ struct DownloadSection<Header: View>: View {
     let size = f.size.map(ModelDownloads.gb)
     switch downloads.states[f.path] {
     case nil:
-      if let size { strong(size) } else { quiet("no download link · use a folder") }
+      if let size, f.url != nil { strong(size) } else { quiet((f.path as NSString).lastPathComponent) }
     case .waiting?: quiet([size, "waiting"].compactMap { $0 }.joined(separator: " · "))
     case .downloading(let b)?, .copying(let b)?:
       HStack(spacing: 4) {
@@ -133,6 +205,10 @@ struct DownloadSection<Header: View>: View {
         }
         .buttonStyle(RaisedButtonStyle(accent: appearance.accent, dark: true))
         .frame(width: 62)
+      } else if downloadable.isEmpty {
+        // Nothing to download (the files aren't hosted anywhere): only a folder can bring them.
+        Button(action: pickFolder) { face("FOLDER", "pick the folder that has these files", dark: true) }
+          .buttonStyle(RaisedButtonStyle(accent: appearance.accent, dark: true))
       } else {
         Button(action: pickFolder) { face("FOLDER", "I have them", dark: true) }
           .buttonStyle(RaisedButtonStyle(accent: appearance.accent, dark: true))
@@ -141,11 +217,11 @@ struct DownloadSection<Header: View>: View {
           studio.select(workflow)
           downloads.start(workflow.id, files: missing)
         } label: {
-          face("DOWNLOAD", downloadable.isEmpty ? "no download link" : !fits ? "not enough space" : "\(ModelDownloads.gb(needed)) · \(host)")
+          face("DOWNLOAD", !fits ? "not enough space" : "\(ModelDownloads.gb(needed)) · \(host)")
         }
         .buttonStyle(RaisedButtonStyle(accent: appearance.accent, shine: false))
-        .disabled(downloadable.isEmpty || !fits)
-        .opacity(downloadable.isEmpty || !fits ? 0.55 : 1)
+        .disabled(!fits)
+        .opacity(!fits ? 0.55 : 1)
       }
     }
   }
