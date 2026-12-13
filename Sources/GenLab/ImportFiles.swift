@@ -88,6 +88,15 @@ enum ImportFiles {
           + String(format: "%.0f s", Date().timeIntervalSince(start)))
       return
     }
+    // Check references from tools/<model>_reference.py keep their name (each check looks
+    // for its own, e.g. wan22-reference.safetensors).
+    if name.hasSuffix("-reference.safetensors") {
+      let target = ModelFiles.directory.appendingPathComponent(name)
+      try? FileManager.default.removeItem(at: target)
+      try FileManager.default.copyItem(at: url, to: target)
+      log("saved as check reference \(name)")
+      return
+    }
     let file = try SafeTensorsFile(url: url)
     log("\(file.entries.count) tensors, metadata \(file.metadata)")
     try FileManager.default.createDirectory(
