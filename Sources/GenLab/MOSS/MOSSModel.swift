@@ -22,13 +22,15 @@ enum MOSSConfig {
 
 /// Ways to compute parts of the block that trade a little precision for speed.
 struct MOSSOptions: CustomStringConvertible {
-  enum Attention: String { case fp16, hadamard, int8 }
+  /// scale1 is Draw Things' default for MOSS: queries pre-scaled by 1/sqrt(128), fp16
+  /// attention (the .Float16 flag). fp16 is plain attention without the flag.
+  enum Attention: String { case scale1, fp16, hadamard, int8 }
   /// The SiTU gate in fp16 instead of converting both halves to fp32 (same output to
   /// 4 digits on phone, 4% faster per block).
   var fp16Gate = true
   /// q/k RMS norms in fp16 instead of fp32.
   var fp16QKNorm = true
-  var attention = Attention.fp16
+  var attention = Attention.scale1
 
   static var current = MOSSOptions()
 
@@ -39,6 +41,7 @@ struct MOSSOptions: CustomStringConvertible {
   func attentionModel() -> ScaledDotProductAttention {
     let scale = 1 / Float(MOSSConfig.headDim).squareRoot()
     switch attention {
+    case .scale1: return ScaledDotProductAttention(scale: 1, flags: [.Float16])
     case .fp16: return ScaledDotProductAttention(scale: scale)
     case .hadamard: return ScaledDotProductAttention(scale: scale, useHadamard: true, flags: [.Float16])
     case .int8: return ScaledDotProductAttention(scale: scale, useHadamard: true, flags: [.Int8])
@@ -159,7 +162,8 @@ private func attend(
     keys = Functional.concat(axis: 1, k, reference.keys)
     values = Functional.concat(axis: 1, v, reference.values)
   }
-  let out = bindings.options.attentionModel()(q, keys, values).reshaped([length, w])
+  let query = bindings.options.attention == .scale1 ? (1 / Float(MOSSConfig.headDim).squareRoot()) * q : q
+  let out = bindings.options.attentionModel()(query, keys, values).reshaped([length, w])
   return (out, k, v)
 }
 

@@ -210,8 +210,9 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
     let v = projection(w, p + "v_proj", ctx).reshaped([
       1, contextLength, AnimaConfig.ditHeads, AnimaConfig.ditHeadDim,
     ])
-    let out = ScaledDotProductAttention(scale: 1 / Float(AnimaConfig.ditHeadDim).squareRoot())(
-      q, k, v
+    // As Draw Things runs Cosmos: queries pre-scaled, fp16 attention.
+    let out = ScaledDotProductAttention(scale: 1, flags: [.Float16])(
+      (1 / Float(AnimaConfig.ditHeadDim).squareRoot()) * q, k, v
     ).reshaped([tokens, w])
     return projection(w, p + "output_proj", out)
   }
