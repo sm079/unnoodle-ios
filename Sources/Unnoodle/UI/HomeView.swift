@@ -540,7 +540,8 @@ private struct QueuedCard: View {
   }
 }
 
-private struct ProgressBar: View {
+/// The lemon progress line (running card, downloads).
+struct ProgressBar: View {
   var fraction: Double
   var accent: Accent
   var body: some View {

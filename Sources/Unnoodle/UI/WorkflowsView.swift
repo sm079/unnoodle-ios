@@ -13,8 +13,19 @@ struct WorkflowsView: View {
   @State private var importError: String?
   @State private var info: WorkflowFile?
   @FocusState private var searching: Bool
+  /// The workflow whose download section is unfolded.
+  @State private var expanded: String?
+  /// The workflow a folder is being picked for.
+  @State private var folderFor: WorkflowFile?
 
   private var library: WorkflowLibrary { studio.workflows }
+  private var downloads: ModelDownloads { studio.downloads }
+
+  /// Workflows with a download going come first.
+  private var ordered: [WorkflowFile] {
+    let all = shown
+    return all.filter { downloads.isActive($0.id) } + all.filter { !downloads.isActive($0.id) }
+  }
 
   private var shown: [WorkflowFile] {
     let q = text.trimmingCharacters(in: .whitespaces).lowercased()
@@ -53,7 +64,7 @@ struct WorkflowsView: View {
       }
       ScrollView {
         VStack(spacing: 6) {
-          ForEach(shown) { wf in row(wf) }
+          ForEach(ordered) { wf in entry(wf) }
           if shown.isEmpty {
             Text("No workflows match.").font(.geist(13)).foregroundStyle(Palette.muted).padding(.vertical, 30)
           }
@@ -77,6 +88,21 @@ struct WorkflowsView: View {
       }
       .scrollIndicators(.hidden)
       .scrollDismissesKeyboard(.interactively)
+      .fileImporter(
+        isPresented: Binding(get: { folderFor != nil }, set: { if !$0 { folderFor = nil } }),
+        allowedContentTypes: [.folder]
+      ) { result in
+        if case .success(let folder) = result, let wf = folderFor {
+          downloads.importFolder(folder, workflowID: wf.id, files: library.missingRefs(wf))
+        }
+        folderFor = nil
+      }
+    }
+    .onAppear {
+      if let id = studio.revealWorkflow {
+        expanded = id
+        studio.revealWorkflow = nil
+      }
     }
     .padding(.horizontal, 8)
     .background(Palette.screen.ignoresSafeArea())
@@ -97,9 +123,30 @@ struct WorkflowsView: View {
     }
   }
 
-  private func row(_ wf: WorkflowFile) -> some View {
-    let on = wf.id == studio.selectedID
-    let missing = !wf.missingFiles.isEmpty
+  /// A workflow: a plain row when it's ready; a section with its files when it needs some.
+  @ViewBuilder private func entry(_ wf: WorkflowFile) -> some View {
+    let _ = studio.modelsVersion
+    let missing = library.missingRefs(wf)
+    let active = downloads.isActive(wf.id)
+    if expanded == wf.id, !missing.isEmpty || active {
+      DownloadSection(studio: studio, workflow: wf, missing: missing, header: row(wf, missing: missing, inSection: true)) {
+        folderFor = wf
+      }
+    } else if active {
+      VStack(spacing: 6) {
+        row(wf, missing: missing, inSection: true)
+        DownloadProgressLine(downloads: downloads, workflowID: wf.id).padding(.horizontal, 4).padding(.bottom, 4)
+      }
+      .shell()
+    } else {
+      row(wf, missing: missing, inSection: false)
+    }
+  }
+
+  private func row(_ wf: WorkflowFile, missing: [ModelFileRef], inSection: Bool) -> some View {
+    let on = wf.id == studio.selectedID && !inSection
+    let active = downloads.isActive(wf.id)
+    let size = missing.allSatisfy { $0.size != nil } ? missing.reduce(Int64(0)) { $0 + ($1.size ?? 0) } : nil
     return HStack(spacing: 12) {
       WorkflowIcon(workflow: wf, size: 38)
       VStack(alignment: .leading, spacing: 5) {
@@ -111,9 +158,19 @@ struct WorkflowsView: View {
         }
       }
       Spacer(minLength: 4)
-      VStack(alignment: .trailing, spacing: 3) {
-        Text("v\(wf.version ?? 1)").font(.geistMono(11, .semibold)).foregroundStyle(Palette.fg)
-        Text(missing ? "model missing" : dateLabel(wf)).font(.geistMono(10)).foregroundStyle(missing ? Palette.danger : Palette.muted)
+      if active, let p = downloads.progress(wf.id) {
+        MiniRing(fraction: p.fraction, accent: appearance.accent)
+      } else {
+        VStack(alignment: .trailing, spacing: 3) {
+          Text("v\(wf.version ?? 1)").font(.geistMono(11, .semibold)).foregroundStyle(Palette.fg)
+          if missing.isEmpty {
+            Text(dateLabel(wf)).font(.geistMono(10)).foregroundStyle(Palette.muted)
+          } else if let size {
+            Text("↓ " + ModelDownloads.gb(size)).font(.geistMono(10, .semibold)).foregroundStyle(appearance.accent.solid)
+          } else {
+            Text("model missing").font(.geistMono(10)).foregroundStyle(Palette.danger)
+          }
+        }
       }
       Menu {
         Button("Info", systemImage: "info.circle") { info = wf }
@@ -129,11 +186,14 @@ struct WorkflowsView: View {
     .padding(10)
     .panel(outline: on ? appearance.accent.line : Palette.line)
     .background(RoundedRectangle(cornerRadius: Radius.panel + 4, style: .continuous).fill(on ? appearance.accent.ring : .clear).padding(-4))
-    .opacity(missing ? 0.6 : 1)
     .contentShape(.rounded(Radius.panel))
     .onTapGesture {
-      studio.select(wf)
-      dismiss()
+      if missing.isEmpty, !active {
+        studio.select(wf)
+        dismiss()
+      } else {
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.9)) { expanded = expanded == wf.id ? nil : wf.id }
+      }
     }
   }
 

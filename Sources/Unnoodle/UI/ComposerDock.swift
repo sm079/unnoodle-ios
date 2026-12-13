@@ -201,13 +201,32 @@ struct ComposerDock: View {
 
   @ViewBuilder private var actionButton: some View {
     if let wf = studio.workflow, !studio.missingFiles.isEmpty {
-      Button(action: linkFolder) {
-        VStack(spacing: 5) {
-          Text("CHOOSE FOLDER").font(.geist(15, .heavy)).tracking(1.1)
-          Text("\(wf.modelName) not found").font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+      // Missing model files: open the workflow's download section in Workflows.
+      let downloads = studio.downloads
+      let active = downloads.isActive(wf.id)
+      Button {
+        focused = false
+        studio.revealWorkflow = wf.id
+        showWorkflows()
+      } label: {
+        if active, let p = downloads.progress(wf.id) {
+          VStack(spacing: 6) {
+            Text(downloads.isPaused(wf.id) ? "PAUSED" : "DOWNLOADING").font(.geist(14, .heavy)).tracking(1.1)
+            ProgressBar(fraction: p.fraction, accent: appearance.accent).padding(.horizontal, 18)
+            Text("\(Int(p.fraction * 100))%" + (downloads.secondsLeft(wf.id).map { " · ~\(max(1, Int(($0 / 60).rounded(.up)))) min" } ?? ""))
+              .font(.geist(11.5, .semibold)).foregroundStyle(Palette.muted).lineLimit(1)
+          }
+        } else {
+          let refs = studio.workflows.missingRefs(wf)
+          let size = refs.allSatisfy { $0.url != nil && $0.size != nil } ? refs.reduce(Int64(0)) { $0 + ($1.size ?? 0) } : nil
+          VStack(spacing: 5) {
+            Text("GET MODELS").font(.geist(15, .heavy)).tracking(1.1)
+            Text(size.map { "\(wf.modelName) · \(ModelDownloads.gb($0))" } ?? "\(wf.modelName) not found")
+              .font(.geist(12, .semibold)).opacity(0.75).lineLimit(1)
+          }
         }
       }
-      .buttonStyle(RaisedButtonStyle(accent: appearance.accent))
+      .buttonStyle(RaisedButtonStyle(accent: appearance.accent, dark: active))
     } else {
       Button {
         focused = false
