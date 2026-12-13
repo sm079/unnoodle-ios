@@ -17,9 +17,16 @@ Make and edit images on an iPhone, with the models running on the phone itself.
 
 ## Getting it
 
-Installed with [SideStore](https://sidestore.io) from an `.ipa` built from this repository
-(see [Building](#building)). Model files are not included: [docs/models.md](docs/models.md)
-explains where to download them and how to convert them.
+1. Download the `.ipa` from [Releases](https://github.com/sm079/unnoodle-ios/releases) and
+   install it with [SideStore](https://sidestore.io) (or build it yourself, see
+   [Building](#building)).
+2. In the app, open **Workflows**, tap a workflow and **Download** its models (they come from
+   [sm079/unnoodle-models](https://huggingface.co/sm079/unnoodle-models)). If you already have
+   the files, **Folder** copies them in instead.
+
+Models are large (MOSS-Image about 15 GB, Anima about 3 GB), so you need the space for them.
+So far it has only been tested on an iPhone 17. To convert the models yourself, see
+[docs/models.md](docs/models.md).
 
 ## How it works
 

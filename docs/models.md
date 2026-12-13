@@ -1,7 +1,9 @@
 # Getting the models
 
-The app does not ship with model weights. You download the official checkpoints, convert
-them on a PC with the scripts in `tools/`, and copy the results to the phone.
+The app downloads converted models itself, per workflow (from
+[sm079/unnoodle-models](https://huggingface.co/sm079/unnoodle-models)). This page is for making
+them yourself: download the official checkpoints, convert them on a PC with the scripts in
+`tools/`, and copy the results to the phone (a workflow's **Folder** button takes them in).
 
 ## What you need
 
@@ -121,8 +123,9 @@ models/
   loras/   LoRAs
 ```
 
-Put it in a folder the Files app can see, then in the app choose it once under **Settings › Change folder**. On launch the
-app copies new or changed files in; unchanged ones are skipped.
+Put it in a folder the Files app can see. In the app, open **Workflows**, tap a workflow and
+press **Folder**, then pick that folder: the files the workflow needs are found by name
+(subfolders included), copied in and checked.
 
 ## Licenses
 
