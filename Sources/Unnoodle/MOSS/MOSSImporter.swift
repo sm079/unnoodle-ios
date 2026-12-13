@@ -30,9 +30,9 @@ enum ModelFiles {
   /// Forces one format (the format comparison); nil picks automatically.
   static var ditWeightsOverride: DiTWeights?
 
-  /// The DiT weights to use: i8x when it is in the models folder, else q8p.
+  /// The DiT weights to use: i8x, unless only a q8p store is in the models folder.
   static var ditWeights: DiTWeights {
-    ditWeightsOverride ?? (DiTWeights.i8x.isPresent ? .i8x : .q8p)
+    ditWeightsOverride ?? (!DiTWeights.i8x.isPresent && DiTWeights.q8p.isPresent ? .q8p : .i8x)
   }
   /// Large weights live next to the store in `<store>-tensordata` and are streamed on demand.
   static func externalData(for store: URL) -> URL {

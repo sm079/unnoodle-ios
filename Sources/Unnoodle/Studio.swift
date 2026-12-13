@@ -107,6 +107,9 @@ final class Studio {
   let settings = SettingsStore()
   let workflows = WorkflowLibrary()
   let tags = TagStore()
+  let downloads = ModelDownloads()
+  /// A workflow whose download section Workflows should open unfolded.
+  var revealWorkflow: String?
 
   // MARK: Composer
 
@@ -142,6 +145,7 @@ final class Studio {
     selectedID = UserDefaults.standard.string(forKey: "selectedWorkflow")
     if workflow == nil { selectedID = workflows.all.first { $0.id == "moss-text-to-image" }?.id ?? workflows.all.first?.id }
     settings.removeLoRAs(workflows.specialLoRAs)
+    downloads.onFileReady = { [weak self] in self?.modelsVersion += 1 }
   }
 
   var workflow: WorkflowFile? { workflows.workflow(selectedID) }

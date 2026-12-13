@@ -76,8 +76,10 @@ enum ModelSync {
       // Mirror deletions: model files no longer in the share folder are removed here too,
       // so clearing the share folder frees the phone. Only when the folder could be listed
       // and still has model files, so an unreachable or empty folder never wipes the models.
+      // Files downloaded or picked from a folder on the phone are not the share folder's.
+      let addedOnPhone = LocalModels.all
       if !models.isEmpty {
-        for (relative, file) in listing(ModelFiles.directory) where models[relative] == nil {
+        for (relative, file) in listing(ModelFiles.directory) where models[relative] == nil && !addedOnPhone.contains(relative) {
           let size = ((try? file.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) / 1_048_576
           if (try? fm.removeItem(at: file)) != nil {
             log("removed \(relative) (\(size) MB): no longer in the share folder")
