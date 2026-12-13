@@ -19,17 +19,21 @@ struct NoodleMark: View {
   }
 }
 
-/// The noodle from the unnoodle brand mark, on a 24 x 24 grid.
+/// The unnoodle mark on a 24 x 24 grid: one stroke that writes "un" (u and n sharing their
+/// middle stem) and runs out into a straight line, the noodle undone.
 private struct NoodleShape: Shape {
   func path(in rect: CGRect) -> Path {
     let s = rect.width / 24
     func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: rect.minX + x * s, y: rect.minY + y * s) }
     var path = Path()
-    path.move(to: p(3, 15.5))
-    path.addCurve(to: p(8.2, 13.7), control1: p(4.6, 10.5), control2: p(7.4, 10.5))
-    path.addCurve(to: p(12.5, 13), control1: p(8.9, 16.6), control2: p(11.5, 16.7))
-    path.addCurve(to: p(15.5, 10), control1: p(13.1, 10.9), control2: p(14.1, 10))
-    path.addLine(to: p(21, 10))
+    path.move(to: p(4, 7.5))
+    path.addLine(to: p(4, 12.5))
+    path.addCurve(to: p(9.5, 12.5), control1: p(4, 16.6), control2: p(9.5, 16.6))
+    path.addLine(to: p(9.5, 11.5))
+    path.addCurve(to: p(15, 11.5), control1: p(9.5, 7.4), control2: p(15, 7.4))
+    path.addLine(to: p(15, 14))
+    path.addCurve(to: p(17.4, 16.4), control1: p(15, 15.6), control2: p(15.9, 16.4))
+    path.addLine(to: p(20.5, 16.4))
     return path
   }
 }

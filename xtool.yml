@@ -2,3 +2,4 @@ version: 1
 bundleID: dev.unnoodle.app
 infoPath: Info.plist
 entitlementsPath: Unnoodle.entitlements
+iconPath: AppIcon.png
