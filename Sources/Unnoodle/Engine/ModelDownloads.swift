@@ -218,29 +218,39 @@ final class ModelDownloads {
   /// Copies the files the workflow lacks from a folder the user picked, matched by name
   /// anywhere inside it, and checks them.
   func importFolder(_ folder: URL, workflowID: String, files: [ModelFileRef]) {
-    let scoped = folder.startAccessingSecurityScopedResource()
-    var found: [String: URL] = [:]
-    if let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) {
-      for case let url as URL in walker where found[url.lastPathComponent] == nil {
-        found[url.lastPathComponent] = url
-      }
-    }
-    let matches = files.compactMap { f in found[(f.path as NSString).lastPathComponent].map { (f, $0) } }
-    folderNotes[workflowID] = "from “\(folder.lastPathComponent)” · \(matches.count) of \(files.count) found"
-    guard !matches.isEmpty else {
-      if scoped { folder.stopAccessingSecurityScopedResource() }
-      return
-    }
-    for (f, _) in matches { states[f.path] = .copying(0) }
-    // The job: what the folder had, plus what can still be downloaded.
-    let matched = Set(matches.map { $0.0.path })
-    let jobFiles = files.filter { matched.contains($0.path) || $0.url != nil }
-    if let i = jobs.firstIndex(where: { $0.workflowID == workflowID }) {
-      jobs[i].files = jobFiles
-    } else {
-      jobs.append(Job(workflowID: workflowID, files: jobFiles))
-    }
+    let name = folder.lastPathComponent
+    folderNotes[workflowID] = "looking in “\(name)”…"
     Task.detached(priority: .userInitiated) {
+      let scoped = folder.startAccessingSecurityScopedResource()
+      defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+      // Every file under the folder, by name (the share folder keeps them in unet/, te/…).
+      var found: [String: URL] = [:]
+      if let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isRegularFileKey]) {
+        for case let url as URL in walker where found[url.lastPathComponent] == nil {
+          found[url.lastPathComponent] = url
+        }
+      }
+      let matches = files.compactMap { f in found[(f.path as NSString).lastPathComponent].map { (f, $0) } }
+      let started: Bool = await MainActor.run {
+        guard !matches.isEmpty else {
+          let wanted = files.map { ($0.path as NSString).lastPathComponent }.joined(separator: ", ")
+          self.folderNotes[workflowID] = "none of the \(files.count) files are in “\(name)” (looked for \(wanted))"
+          return false
+        }
+        self.folderNotes[workflowID] = "from “\(name)” · \(matches.count) of \(files.count) found · copying"
+        for (f, _) in matches { self.states[f.path] = .copying(0) }
+        // The job: what the folder had, plus what can still be downloaded.
+        let matched = Set(matches.map { $0.0.path })
+        let jobFiles = files.filter { matched.contains($0.path) || $0.url != nil }
+        if let i = self.jobs.firstIndex(where: { $0.workflowID == workflowID }) {
+          self.jobs[i].files = jobFiles
+        } else {
+          self.jobs.append(Job(workflowID: workflowID, files: jobFiles))
+        }
+        return true
+      }
+      guard started else { return }
+      var copied = 0
       for (f, source) in matches {
         let result = Self.copy(source, to: f) { bytes in
           Task { @MainActor in self.throttled { self.states[f.path] = .copying(bytes) } }
@@ -248,6 +258,7 @@ final class ModelDownloads {
         await MainActor.run {
           switch result {
           case .success:
+            copied += 1
             LocalModels.add(f.path)
             self.states[f.path] = .done(fromFolder: true)
             self.onFileReady()
@@ -255,8 +266,8 @@ final class ModelDownloads {
           }
         }
       }
-      if scoped { folder.stopAccessingSecurityScopedResource() }
       await MainActor.run {
+        self.folderNotes[workflowID] = "from “\(name)” · \(copied) of \(files.count) added"
         // Files that weren't in the folder stay to be downloaded.
         if let i = self.jobs.firstIndex(where: { $0.workflowID == workflowID }) {
           for f in self.jobs[i].files where self.states[f.path] == nil { self.states[f.path] = .paused(0) }
@@ -441,6 +452,20 @@ final class ModelDownloads {
 
   /// Copies a picked file next to its place in pieces (for progress), then checks and places it.
   nonisolated private static func copy(_ source: URL, to ref: ModelFileRef, progress: @escaping (Int64) -> Void)
+    -> Result<Void, FileError>
+  {
+    // Read through a file coordinator: files from a provider (iCloud Drive, a synced
+    // folder) may only be fetched to the phone when read this way.
+    var result: Result<Void, FileError> = .failure(FileError(message: "could not read the file"))
+    var coordinationError: NSError?
+    NSFileCoordinator().coordinate(readingItemAt: source, options: .withoutChanges, error: &coordinationError) { readable in
+      result = copyNow(readable, to: ref, progress: progress)
+    }
+    if let coordinationError { return .failure(FileError(message: "could not read: \(coordinationError.localizedDescription)")) }
+    return result
+  }
+
+  nonisolated private static func copyNow(_ source: URL, to ref: ModelFileRef, progress: @escaping (Int64) -> Void)
     -> Result<Void, FileError>
   {
     let fm = FileManager.default
