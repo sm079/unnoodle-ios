@@ -18,8 +18,8 @@ Make and edit images on an iPhone, with the models running on the phone itself.
 ## Getting it
 
 Installed with [SideStore](https://sidestore.io) from an `.ipa` built from this repository
-(see [Building](#building)). Model files are not included; the converters in `tools/` make
-them from the official checkpoints.
+(see [Building](#building)). Model files are not included: [docs/models.md](docs/models.md)
+explains where to download them and how to convert them.
 
 ## How it works
 
