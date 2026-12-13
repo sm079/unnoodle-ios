@@ -8,6 +8,7 @@ struct SearchField: View {
   var color: (TagToken) -> Color? = { _ in nil }
   var remove: (TagToken) -> Void
   var focus: FocusState<Bool>.Binding
+  @Environment(Appearance.self) private var appearance
 
   var body: some View {
     HStack(spacing: 6) {
@@ -28,12 +29,15 @@ struct SearchField: View {
         }
       }
     }
-    .padding(.leading, 12)
+    .padding(.leading, 14)
     .padding(.trailing, 8)
-    .frame(height: 46)
-    .background(.ultraThinMaterial, in: .rounded(Radius.chip + 4))
-    .overlay(RoundedRectangle(cornerRadius: Radius.chip + 4, style: .continuous).strokeBorder(Palette.line2))
-    .environment(\.colorScheme, .dark)
+    .frame(height: 44)
+    // Same surface as the composer's text box, and the same corners as the round buttons
+    // beside it.
+    .panel(radius: 15, outline: focus.wrappedValue ? appearance.accent.line : Palette.line)
+    .tint(appearance.accent.solid)
+    .contentShape(.rounded(15))
+    .onTapGesture { focus.wrappedValue = true }
   }
 }
 

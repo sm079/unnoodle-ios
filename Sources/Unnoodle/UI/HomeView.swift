@@ -169,24 +169,16 @@ struct HomeView: View {
         SearchField(
           tokens: studio.tokens, text: $studio.searchText, placeholder: "Search prompts and tags", color: tokenColor,
           remove: studio.removeToken, focus: $searchFocused)
-        if searchFocused {
-          Button("Done") {
-            searchFocused = false
-            if studio.tokens.isEmpty, studio.searchText.isEmpty { searchOpen = false }
-          }
-          .font(.geist(15, .semibold))
-          .foregroundStyle(appearance.accent.solid)
-        } else {
-          if !studio.tokens.isEmpty, !studio.tags.views.contains(where: { $0.tokens == studio.tokens }) {
-            Button(action: studio.saveView) { GlassIcon(symbol: "bookmark") }.buttonStyle(.plain)
-          }
-          Button {
-            studio.tokens = []
-            studio.searchText = ""
-            searchOpen = false
-          } label: { GlassIcon(symbol: "xmark") }
-          .buttonStyle(.plain)
+        if !searchFocused, !studio.tokens.isEmpty, !studio.tags.views.contains(where: { $0.tokens == studio.tokens }) {
+          Button(action: studio.saveView) { GlassIcon(symbol: "bookmark") }.buttonStyle(.plain)
         }
+        Button {
+          searchFocused = false
+          studio.tokens = []
+          studio.searchText = ""
+          searchOpen = false
+        } label: { GlassIcon(symbol: "xmark") }
+        .buttonStyle(.plain)
       }
       if searchFocused || !studio.searchText.isEmpty {
         SuggestionRow(items: studio.suggestions, color: tokenColor) { studio.addToken($0) }

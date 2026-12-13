@@ -3,6 +3,7 @@
 # example one that syncs to the phone).
 #
 #   bash build.sh [what-changed]      (run inside WSL from the repo root)
+#   bash build.sh release             a build for users: no developer tools
 #
 # Where the .ipa goes: UNNOODLE_SHARE_DIR, which can be set in an untracked
 # build.local.env next to this script; without it, dist/ in the repo.
@@ -28,6 +29,12 @@ mkdir -p "$WORK/.build"
 ln -sfn "$WORK/.build" "$WORK/src/.build"
 
 cd "$WORK/src"
+
+# "release" builds leave the developer tools out (see Sources/Unnoodle/BuildFlavor.swift).
+if [ "$WHAT" = "release" ]; then
+  sed -i 's/static let devTools = true/static let devTools = false/' Sources/Unnoodle/BuildFlavor.swift
+  grep -q "devTools = false" Sources/Unnoodle/BuildFlavor.swift || { echo "could not switch off dev tools" >&2; exit 1; }
+fi
 
 # Apply local patches to fetched dependencies: patches/<package>/*.patch
 # Reapplied from a clean checkout only when not already in place.
