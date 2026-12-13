@@ -76,11 +76,14 @@ struct ComposerDock: View {
         .tint(appearance.accent.solid)
         .lineLimit(1...5)
         .focused($focused)
-        .toolbar {
-          ToolbarItemGroup(placement: .keyboard) {
-            Spacer()
-            Button("Done") { focused = false }.font(.geist(15, .semibold))
-          }
+        // Return puts the keyboard away (no bar above the keyboard): a typed line break
+        // ends editing, a pasted one becomes a space.
+        .submitLabel(.done)
+        .onChange(of: studio.prompt) { _, new in
+          guard new.contains("\n") else { return }
+          if new.hasSuffix("\n") { focused = false }
+          studio.prompt = new.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .newlines)
+            .replacingOccurrences(of: "  ", with: " ")
         }
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
