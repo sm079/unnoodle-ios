@@ -70,6 +70,9 @@ struct SettingsView: View {
             .padding(.vertical, 8)
           }
 
+          // Developer tools: the share-folder sync, engine switches and checks. Users get
+          // their models from each workflow (Workflows › model files).
+          if BuildFlavor.devTools {
           section("externaldrive", "Models", modelsSummary) {
             row("MOSS-Image") { status(MOSSPipeline.missingFiles()) }
             row("Anima Turbo") { status(AnimaPipeline.missingFiles()) }
@@ -93,7 +96,6 @@ struct SettingsView: View {
               .padding(.horizontal, 10)
           }
 
-          if BuildFlavor.devTools {
           section("cpu", "All workflows", "Engine") {
             row("DiT weights (MOSS)") {
               menu(
@@ -120,13 +122,18 @@ struct SettingsView: View {
                 .toolbar(.visible, for: .navigationBar)
                 .preferredColorScheme(.dark)
             } label: {
-              row("speed, parity and engine checks", divider: studio.lastLog != nil) {
+              row("speed, parity and engine checks", divider: false) {
                 Image(systemName: "chevron.right").foregroundStyle(Palette.muted)
               }
             }
             .buttonStyle(.plain)
             .disabled(studio.running)
-            if let log = studio.lastLog {
+          }
+          }
+
+          // In every build: the last run's log, to send along with a problem.
+          if let log = studio.lastLog {
+            section("doc.text", "Logs", "Last run") {
               ShareLink(item: log) {
                 row("last run's log", divider: false) {
                   Image(systemName: "square.and.arrow.up").foregroundStyle(Palette.muted)
@@ -134,7 +141,6 @@ struct SettingsView: View {
               }
               .buttonStyle(.plain)
             }
-          }
           }
         }
         .padding(.bottom, 30)
