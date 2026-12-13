@@ -20,7 +20,10 @@ import Observation
 ///       "loras": [ { "file": "loras/moss_image_4step_lora_f16.ckpt", "strength": 1 } ],
 ///       "output": { "width": 768, "height": 768 },   // or { "size": 768 } for edits
 ///       "reference": 512,                    // edits: reference image's longest side
-///       "feather": 24
+///       "feather": 24,
+///       "files": [                           // the model files it needs, and where to get them
+///         { "path": "unet/moss_image_sft_i8x.ckpt", "url": "https://…", "size": 5413263360, "sha256": "…" }
+///       ]
 ///     }
 ///
 /// Every field after `model` is optional; missing ones take the task's tuned defaults.
@@ -57,6 +60,9 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
   var output: Output?
   var reference: Int?
   var feather: Double?
+  /// Model files with download links; files the workflow needs but doesn't list can only
+  /// come from a folder.
+  var files: [ModelFileRef]?
 
   /// Where the file came from; not part of the JSON.
   var source = Source.builtIn
@@ -74,7 +80,7 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
 
   private enum CodingKeys: String, CodingKey {
     case format, id, name, icon, color, tags, tagColors, version, task, model, sampling, loras, output, reference,
-      feather
+      feather, files
   }
 
   init(from decoder: Decoder) throws {
@@ -94,6 +100,7 @@ struct WorkflowFile: Codable, Identifiable, Hashable {
     output = try c.decodeIfPresent(Output.self, forKey: .output)
     reference = try c.decodeIfPresent(Int.self, forKey: .reference)
     feather = try c.decodeIfPresent(Double.self, forKey: .feather)
+    files = try c.decodeIfPresent([ModelFileRef].self, forKey: .files)
   }
 
   /// The engine path this workflow runs.
@@ -237,6 +244,15 @@ final class WorkflowLibrary {
   }
 
   func workflow(_ id: String?) -> WorkflowFile? { all.first { $0.id == id } }
+
+  /// The files a workflow still needs, with their download details: from its own file list,
+  /// else from another workflow that lists the same file (shared text encoders, VAEs…).
+  func missingRefs(_ wf: WorkflowFile) -> [ModelFileRef] {
+    wf.missingFiles.map { path in
+      wf.files?.first { $0.path == path } ?? all.lazy.compactMap { $0.files?.first { $0.path == path } }.first
+        ?? ModelFileRef(path: path)
+    }
+  }
 
   /// LoRAs that are part of a workflow or a pipeline (speed, AnyPaint, edit…): never
   /// offered to add, even when no workflow file lists them.

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct UnnoodleApp: App {
+  @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
   @State private var appearance = Appearance()
 
   init() {
