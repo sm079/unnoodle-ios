@@ -20,6 +20,8 @@ enum MOSSPipeline {
   static let editLoRAStore = "loras/moss_image_edit_lora_f16.ckpt"
   /// MOSS AnyPaint's LoRA (rank 32); stacked on the 4-step LoRA at load.
   static let anyPaintLoRAStore = "loras/moss_anypaint_lora_f16.ckpt"
+  /// The LoRAs the pipelines load by themselves (speed, edit, AnyPaint): never offered to add.
+  static let builtInLoRAs: Set<String> = [loraStore, editLoRAStore, anyPaintLoRAStore]
 
   static func path(_ name: String) -> URL { ModelFiles.directory.appendingPathComponent(name) }
 

@@ -238,8 +238,11 @@ final class WorkflowLibrary {
 
   func workflow(_ id: String?) -> WorkflowFile? { all.first { $0.id == id } }
 
-  /// LoRAs that are part of a workflow (speed, AnyPaint, edit…): never offered to add.
-  var specialLoRAs: Set<String> { Set(all.flatMap { $0.settings.loras.map(\.file) }) }
+  /// LoRAs that are part of a workflow or a pipeline (speed, AnyPaint, edit…): never
+  /// offered to add, even when no workflow file lists them.
+  var specialLoRAs: Set<String> {
+    Set(all.flatMap { $0.settings.loras.map(\.file) }).union(MOSSPipeline.builtInLoRAs)
+  }
 
   /// LoRA files that aren't part of any workflow (synced in loras/ or imported), for one
   /// model: the ones a user can add.
