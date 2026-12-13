@@ -56,6 +56,10 @@ cross-compilation. From the repo root, inside WSL:
 bash build.sh my-change      # → dist/unnoodle-<date>-<commit>-my-change.ipa
 ```
 
+## Status
+
+Work in progress. It's a personal project and changes often; more models are on the way.
+
 ## Credits
 
 Built on [s4nnc](https://github.com/liuliu/s4nnc) and [ccv](https://github.com/liuliu/ccv)
