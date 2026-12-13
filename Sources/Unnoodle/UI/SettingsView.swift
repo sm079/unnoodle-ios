@@ -89,6 +89,7 @@ struct SettingsView: View {
               .padding(.horizontal, 10)
           }
 
+          if BuildFlavor.devTools {
           section("cpu", "All workflows", "Engine") {
             row("DiT weights (MOSS)") {
               menu(
@@ -129,6 +130,7 @@ struct SettingsView: View {
               }
               .buttonStyle(.plain)
             }
+          }
           }
         }
         .padding(.bottom, 30)
