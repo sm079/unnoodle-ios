@@ -7,6 +7,15 @@ struct LoRA: Codable, Hashable {
   var strength: Float = 1
 }
 
+extension LoRA {
+  private enum Keys: String, CodingKey { case file, strength }
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: Keys.self)
+    file = try c.decode(String.self, forKey: .file)
+    strength = try c.decodeIfPresent(Float.self, forKey: .strength) ?? 1
+  }
+}
+
 extension MOSSPipeline {
   /// The DiT's LoRA side-path ranks for these files stacked: each file's ranks, read from
   /// its first block, added up.
@@ -31,7 +40,7 @@ extension MOSSPipeline {
   /// Loads LoRA side paths from one or more LoRA files. With several, each side path is
   /// the files' paths stacked: lora_down rows and lora_up columns concatenated, so the
   /// LoRAs add up. Each file's lora_up is scaled by its strength.
-  static func loadLoRAs(_ model: Model, graph: DynamicGraph, loras: [LoRA]) {
+  static func loadLoRAs(_ model: Model, graph: DynamicGraph, loras: [LoRA], graphName: String = "dit") {
     func withStores(_ index: Int, _ opened: [DynamicGraph.Store], _ body: ([DynamicGraph.Store]) -> Void) {
       guard index < loras.count else { return body(opened) }
       graph.openStore(path(loras[index].file).path, flags: .readOnly) { store in
@@ -42,10 +51,10 @@ extension MOSSPipeline {
     withStores(0, []) { stores in
       guard let first = stores.first else { return }
       if stores.count == 1, strengths[0] == 1 {
-        first.read("dit", model: model, codec: [.jit])
+        first.read(graphName, model: model, codec: [.jit])
         return
       }
-      first.read("dit", model: model, codec: [.jit]) { name, _, _, _ in
+      first.read(graphName, model: model, codec: [.jit]) { name, _, _, _ in
         let down = name.contains(".lora_down")
         guard down || name.contains(".lora_up") else { return .continue(name) }
         var parts = stores.compactMap { $0.read(name, kind: .CPU) }.map { Tensor<Float16>(from: $0) }

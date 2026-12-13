@@ -19,7 +19,7 @@ func ccv_nnc_mps_stream_trace(
 /// check gave wrong, run-to-run varying results in single blocks.
 enum EngineSettings {
   /// How weights kept in the external data file reach the GPU.
-  enum StreamMode: Int32, CustomStringConvertible {
+  enum StreamMode: Int32, CaseIterable, CustomStringConvertible {
     /// Memory-map each weight's slice (s4nnc's default).
     case mmap = 0
     /// Read each slice with pread: 1.5x faster for the text encoder on iPhone 17.
@@ -45,10 +45,13 @@ enum EngineSettings {
 
   static func useStream(_ preferred: StreamMode) { streamMode = streamOverride ?? preferred }
 
-  static let useNeuralEngineHybrid: Bool = {
+  static let neuralEngineHybridAuto: Bool = {
     guard let device = MTLCreateSystemDefaultDevice() else { return false }
     return device.supportsFamily(.apple9) && !device.supportsFamily(.apple10)
   }()
+  /// Set from the Advanced sheet; nil follows the GPU family.
+  static var neuralEngineOverride: Bool?
+  static var useNeuralEngineHybrid: Bool { neuralEngineOverride ?? neuralEngineHybridAuto }
 
   static func apply() {
     ccv_nnc_mps_set_stream_mode(streamMode.rawValue)

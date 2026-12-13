@@ -1,0 +1,14 @@
+{
+  "format": 1,
+  "id": "anima-text-to-image",
+  "name": "Anima (text to image)",
+  "icon": "sparkles",
+  "color": "#FF6FAE",
+  "tags": ["anima", "t2i"],
+  "tagColors": { "anima": "#FF6FAE" },
+  "version": 1,
+  "task": "text-to-image",
+  "model": "anima",
+  "sampling": { "sampler": "euler", "schedule": "simple", "steps": 8, "shift": 3 },
+  "output": { "width": 1024, "height": 1024 }
+}

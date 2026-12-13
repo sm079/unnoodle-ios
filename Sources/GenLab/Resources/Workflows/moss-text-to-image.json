@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "id": "moss-text-to-image",
+  "name": "MOSS (text to image)",
+  "icon": "sparkles",
+  "color": "#3DDC97",
+  "tags": ["moss", "t2i"],
+  "tagColors": { "moss": "#3DDC97" },
+  "version": 1,
+  "task": "text-to-image",
+  "model": "moss",
+  "sampling": { "sampler": "euler", "schedule": "snapped", "steps": 4, "shift": 5 },
+  "loras": [{ "file": "loras/moss_image_4step_lora_f16.ckpt", "strength": 1 }],
+  "output": { "width": 768, "height": 768 }
+}

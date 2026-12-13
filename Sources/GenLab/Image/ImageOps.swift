@@ -4,6 +4,56 @@ import ImageIO
 import NNC
 import UniformTypeIdentifiers
 
+/// The part of an image to change, normalized to the image (origin top left): a rectangle,
+/// or a painted bitmap of any size (non-zero = change) stretched over the image.
+struct RegionMask {
+  var rect: CGRect?
+  var width = 0
+  var height = 0
+  var values: [UInt8] = []
+
+  init(rect: CGRect) { self.rect = rect }
+
+  init(width: Int, height: Int, values: [UInt8]) {
+    self.width = width
+    self.height = height
+    self.values = values
+  }
+
+  /// Whether the point (normalized) is to change.
+  func contains(_ x: Double, _ y: Double) -> Bool {
+    if let rect { return rect.contains(CGPoint(x: x, y: y)) }
+    guard width > 0, height > 0 else { return false }
+    let px = min(width - 1, max(0, Int(x * Double(width))))
+    let py = min(height - 1, max(0, Int(y * Double(height))))
+    return values[py * width + px] > 127
+  }
+
+  /// Normalized bounds of the area to change; nil when nothing is marked.
+  var bounds: CGRect? {
+    if let rect { return rect.isEmpty ? nil : rect }
+    var minX = width, minY = height, maxX = -1, maxY = -1
+    for y in 0..<height {
+      for x in 0..<width where values[y * width + x] > 127 {
+        minX = min(minX, x)
+        maxX = max(maxX, x)
+        minY = min(minY, y)
+        maxY = max(maxY, y)
+      }
+    }
+    guard maxX >= 0 else { return nil }
+    return CGRect(
+      x: Double(minX) / Double(width), y: Double(minY) / Double(height),
+      width: Double(maxX - minX + 1) / Double(width), height: Double(maxY - minY + 1) / Double(height))
+  }
+
+  var summary: String {
+    guard let b = bounds else { return "empty region" }
+    return String(
+      format: "%@ region %.2f,%.2f to %.2f,%.2f", rect != nil ? "rectangle" : "painted", b.minX, b.minY, b.maxX, b.maxY)
+  }
+}
+
 /// Model-independent image and mask operations. Regions are normalized (0-1), origin top left.
 enum ImageOps {
   /// Sides (multiples of `multiple`) for an aspect ratio, about `area` pixels in total.
@@ -76,6 +126,19 @@ enum ImageOps {
     return input
   }
 
+  /// Per cell of a grid, true when the cell is kept: no part of it is marked.
+  static func keepMask(mask: RegionMask, gridHeight: Int, gridWidth: Int) -> [Bool] {
+    if let rect = mask.rect { return keepMask(region: rect, gridHeight: gridHeight, gridWidth: gridWidth) }
+    var kept = [Bool](repeating: true, count: gridHeight * gridWidth)
+    for y in 0..<mask.height {
+      let cy = min(gridHeight - 1, y * gridHeight / mask.height)
+      for x in 0..<mask.width where mask.values[y * mask.width + x] > 127 {
+        kept[cy * gridWidth + min(gridWidth - 1, x * gridWidth / mask.width)] = false
+      }
+    }
+    return kept
+  }
+
   /// Per cell of a grid, true when the cell is kept: it does not touch the region. A
   /// cell is regenerated if any of its pixels is in the region.
   static func keepMask(region: CGRect, gridHeight: Int, gridWidth: Int) -> [Bool] {
@@ -121,14 +184,19 @@ enum ImageOps {
   /// A repaint canvas, as the ComfyUI-MOSS-AnyPaint node prepares it: `source` is the image
   /// stretched to width x height; `condition` is the same with the region's pixels filled
   /// with the median colour (per channel) of the rest.
-  static func repaintCanvas(_ image: CGImage, region: CGRect, width: Int, height: Int) throws
+  static func repaintCanvas(_ image: CGImage, mask: RegionMask, width: Int, height: Int) throws
     -> (source: CGImage, condition: CGImage)
   {
     var known = try drawPixels(image, width: width, height: height)
+    let region = mask.rect ?? .zero
     let box = CGRect(
       x: region.minX * Double(width), y: region.minY * Double(height),
       width: region.width * Double(width), height: region.height * Double(height))
-    func generated(_ x: Int, _ y: Int) -> Bool { box.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5)) }
+    func generated(_ x: Int, _ y: Int) -> Bool {
+      mask.rect != nil
+        ? box.contains(CGPoint(x: Double(x) + 0.5, y: Double(y) + 0.5))
+        : mask.contains((Double(x) + 0.5) / Double(width), (Double(y) + 0.5) / Double(height))
+    }
     var histograms = [[Int]](repeating: [Int](repeating: 0, count: 256), count: 3)
     var keptCount = 0
     for y in 0..<height {

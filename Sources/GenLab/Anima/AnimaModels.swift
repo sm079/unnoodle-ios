@@ -159,7 +159,9 @@ func AnimaAdapter(targetLength lt: Int, sourceLength ls: Int) -> Model {
 /// (c, p1, p2) order), time sinusoid [1, 2048], context [512, 1024], rotary [1, L, 1, 128].
 /// Output [L, 64] in (p1, p2, c) order; with `layers` < 28 and `hiddenOutput`, the hidden
 /// state after those blocks instead (for checking).
-func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bool = false)
+/// With `loraRank`, the attention and MLP projections get LoRA side paths `up(down(x))`
+/// (fp16 Dense models named "<source>.lora_down" / ".lora_up", loaded from LoRA stores).
+func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bool = false, loraRank: Int? = nil)
   -> Model
 {
   let patches = Input()
@@ -167,6 +169,15 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
   let context = Input()
   let rotary = Input()
   let w = AnimaConfig.ditWidth
+
+  /// A projection a LoRA can target.
+  func projection(_ count: Int, _ name: String, _ input: Model.IO) -> Model.IO {
+    let base = dense(count, name)(input)
+    guard let loraRank else { return base }
+    let down = Dense(count: loraRank, noBias: true, name: name + ".lora_down")
+    let up = Dense(count: count, noBias: true, name: name + ".lora_up")
+    return base + up(down(input))
+  }
 
   // The residual stream stays in fp32: it outgrows fp16 for a few tokens in later blocks.
   var x = dense(w, "x_embedder.proj.1")(patches).to(.Float32)
@@ -194,15 +205,16 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
         channels: AnimaConfig.ditHeadDim, perHead: true)
       return rope ? Functional.cmul(left: normed, right: rotary) : normed
     }
-    let q = heads(dense(w, p + "q_proj")(query), tokens, "q_norm")
-    let k = heads(dense(w, p + "k_proj")(ctx), contextLength, "k_norm")
-    let v = dense(w, p + "v_proj")(ctx).reshaped([
+    let q = heads(projection(w, p + "q_proj", query), tokens, "q_norm")
+    let k = heads(projection(w, p + "k_proj", ctx), contextLength, "k_norm")
+    let v = projection(w, p + "v_proj", ctx).reshaped([
       1, contextLength, AnimaConfig.ditHeads, AnimaConfig.ditHeadDim,
     ])
-    let out = ScaledDotProductAttention(scale: 1 / Float(AnimaConfig.ditHeadDim).squareRoot())(
-      q, k, v
+    // As Draw Things runs Cosmos: queries pre-scaled, fp16 attention.
+    let out = ScaledDotProductAttention(scale: 1, flags: [.Float16])(
+      (1 / Float(AnimaConfig.ditHeadDim).squareRoot()) * q, k, v
     ).reshaped([tokens, w])
-    return dense(w, p + "output_proj")(out)
+    return projection(w, p + "output_proj", out)
   }
 
   for block in 0..<layers {
@@ -218,8 +230,8 @@ func AnimaDiT(tokens: Int, layers: Int = AnimaConfig.ditLayers, hiddenOutput: Bo
       .to(.Float32) .* gate
     (shift, scale, gate) = modulation(p + "adaln_modulation_mlp")
     n = layerNorm(x) .* scale + shift
-    let hidden = GELU()(dense(AnimaConfig.ditFFN, p + "mlp.layer1")(n).to(.Float32)).to(.Float16)
-    x = x + dense(w, p + "mlp.layer2")(hidden).to(.Float32) .* gate
+    let hidden = GELU()(projection(AnimaConfig.ditFFN, p + "mlp.layer1", n).to(.Float32)).to(.Float16)
+    x = x + projection(w, p + "mlp.layer2", hidden).to(.Float32) .* gate
   }
   if hiddenOutput { return Model([patches, time, context, rotary], [x.to(.Float16)]) }
 
