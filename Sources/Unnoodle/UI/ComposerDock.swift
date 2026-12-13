@@ -76,24 +76,25 @@ struct ComposerDock: View {
         .tint(appearance.accent.solid)
         .lineLimit(1...5)
         .focused($focused)
-        // Return puts the keyboard away (no bar above the keyboard): a typed line break
-        // ends editing, a pasted one becomes a space.
-        .submitLabel(.done)
-        .onChange(of: studio.prompt) { _, new in
-          guard new.contains("\n") else { return }
-          if new.hasSuffix("\n") { focused = false }
-          studio.prompt = new.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .newlines)
-            .replacingOccurrences(of: "  ", with: " ")
-        }
         .padding(.horizontal, 4)
         .frame(minHeight: 44, alignment: .topLeading)
       // One line of input groups that scrolls sideways, fading at the right edge.
       // Runs to the text box's edges (past its padding) and fades softly at both ends, so
       // scrolled chips never end on a hard cut.
-      ScrollView(.horizontal, showsIndicators: false) {
-        HStack(spacing: 6) { chips }
+      HStack(spacing: 6) {
+        ScrollView(.horizontal, showsIndicators: false) {
+          HStack(spacing: 6) { chips }
+        }
+        .fadingRow(inset: 10)
+        // While typing, the row ends with a chip that puts the keyboard away (nothing is
+        // added above the keyboard).
+        if focused {
+          Button { focused = false } label: { ChipLabel(symbol: "keyboard.chevron.compact.down") }
+            .buttonStyle(.plain)
+            .transition(.opacity.combined(with: .scale(scale: 0.8)))
+        }
       }
-      .fadingRow(inset: 10)
+      .animation(.easeOut(duration: 0.15), value: focused)
     }
     .padding(.horizontal, 10)
     .padding(.top, 12)
